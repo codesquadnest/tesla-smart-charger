@@ -562,3 +562,36 @@ def test_invalid_vin_is_rejected(tmp_path: Path, vin: str) -> None:
 
     assert r.status_code == 422
     assert app_cfg.vehicles[0].vin == VEHICLE_PAYLOAD["vin"]
+
+
+# ─── Credentials stored by earlier versions ───────────────────────────────────
+
+
+def test_verify_overlong_password_returns_401(tmp_path: Path) -> None:
+    """A password bcrypt cannot process is wrong, not a server error."""
+    client, _, _ = _client_with_auth(tmp_path)
+
+    r = client.post(
+        "/api/v1/auth/verify", json={"username": OWNER[0], "password": "p" * 80}
+    )
+
+    assert r.status_code == 401
+
+
+def test_verify_explains_unusable_stored_credentials(tmp_path: Path) -> None:
+    """Correct but unusable credentials point to the recovery steps."""
+    app, app_cfg = _make_app(tmp_path)
+    password_hash = security.hash_password("pässword1")
+    app_cfg.update_system(
+        {"auth": {"enabled": True, "username": "öwner", "passwordHash": password_hash}}
+    )
+    client = TestClient(app)
+
+    r = client.post(
+        "/api/v1/auth/verify", json={"username": "öwner", "password": "pässword1"}
+    )
+
+    assert r.status_code == 400
+    assert "quick-start" in r.json()["detail"]
+    r = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD, auth=("a", "b"))
+    assert r.status_code == 401

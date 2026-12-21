@@ -4,7 +4,7 @@ import threading
 
 from retrying import retry
 
-from tesla_smart_charger import constants, logger
+from tesla_smart_charger import constants, logger, meter_health
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.controllers import em_controller as _em_controller
 from tesla_smart_charger.controllers.em_controller import EnergyMonitorController
@@ -50,6 +50,16 @@ def _get_em_controller(app_config: AppConfig) -> EnergyMonitorController | None:
         return None
 
 
+def _read_watts(em_ctrl: EnergyMonitorController) -> float | None:
+    """Read the main meter and record whether that worked."""
+    watts = None
+    try:
+        watts = em_ctrl.get_consumption()
+    finally:
+        meter_health.record(ok=watts is not None)
+    return watts
+
+
 @retry(
     wait_exponential_multiplier=constants.REQUEST_DELAY_MS,
     wait_exponential_max=10000,
@@ -62,7 +72,7 @@ def _check_power_consumption(
     cfg = app_config.system
 
     try:
-        watts = em_ctrl.get_consumption()
+        watts = _read_watts(em_ctrl)
         if watts is None:
             # Unify with the RequestException path below via one except block.
             msg = "EM returned None"

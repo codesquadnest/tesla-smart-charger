@@ -49,8 +49,16 @@ def hash_password(password: str) -> str:
 
 
 def check_password(password: str, hashed: str) -> bool:
-    """Verify a password against a stored hash produced by `hash_password`."""
-    return bcrypt.checkpw(password.encode(), hashed.encode())
+    """
+    Verify a password against a stored hash produced by `hash_password`.
+
+    bcrypt raises for input it cannot handle, such as over 72 bytes; that is
+    simply not a match.
+    """
+    try:
+        return bcrypt.checkpw(password.encode(), hashed.encode())
+    except ValueError:
+        return False
 
 
 def auth_configured() -> bool:
@@ -87,7 +95,9 @@ def require_auth(
     auth = _app_config.system.auth
     # compare_digest on the username too: a plain == leaks its length/prefix
     # through timing, and the password check below is only reached on a match.
-    username_ok = secrets.compare_digest(credentials.username, auth.username)
+    username_ok = secrets.compare_digest(
+        credentials.username.encode(), auth.username.encode()
+    )
     password_ok = check_password(credentials.password, auth.passwordHash)
     if not (username_ok and password_ok):
         tsc_logger.warning(

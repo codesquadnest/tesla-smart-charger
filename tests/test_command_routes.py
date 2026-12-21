@@ -11,13 +11,14 @@ Every command route sits behind `security.require_auth`, so tests either send
 
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from tesla_smart_charger import security, telemetry_cache
+from tesla_smart_charger import meter_health, security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.cron import em_cron
 from tesla_smart_charger.handlers import overload_handler
@@ -582,20 +583,32 @@ def test_charge_amps_refused_for_a_disabled_vehicle(
 
 @pytest.mark.usefixtures("_idle_session", "sent")
 @pytest.mark.parametrize(
-    ("running", "reading", "expected"),
-    [(True, 12.0, True), (False, 12.0, False), (True, None, False)],
+    ("running", "reading", "age", "expected"),
+    [
+        (True, 2760.0, 0, True),
+        (False, 2760.0, 0, False),
+        (True, None, 0, False),
+        (True, 2760.0, 600, False),
+    ],
 )
-def test_charge_amps_reports_overload_protection(
+def test_charge_amps_reports_overload_protection(  # noqa: PLR0913, PLR0917
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     running: bool,  # noqa: FBT001
     reading: float | None,
+    age: float,
     expected: bool,  # noqa: FBT001
 ) -> None:
     """Callers learn when nothing would lower the value they set."""
     client, vid = _client_with_vehicle(tmp_path)
     command_routes.init(command_routes._app_config, lambda: running)
-    monkeypatch.setattr(em_cron, "LAST_CONSUMPTION_AMPS", reading)
+    meter = MagicMock(fault=None)
+    for watts in (2760.0, reading):
+        meter.get_consumption.return_value = watts
+        em_cron._check_power_consumption(meter, command_routes._app_config)
+    monkeypatch.setattr(meter_health, "_last_ok_at", meter_health._last_ok_at)
+    if meter_health._last_ok_at is not None:
+        meter_health._last_ok_at -= age
 
     r = client.post(
         f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": 16}, auth=CREDS
@@ -617,7 +630,7 @@ def test_charge_amps_reports_being_lowered_again(
     )
 
     assert r.status_code == 409
-    assert "lowering them again" in r.json()["detail"]
+    assert "may not have been kept" in r.json()["detail"]
 
 
 def test_tesla_401_is_not_reported_as_a_dashboard_401(
@@ -657,3 +670,12 @@ def test_overload_amps_refusal_is_raised_without_retrying(
     assert exc_info.value.status_code == 409
     assert "not_charging" in exc_info.value.detail
     assert len(posts) == 1
+
+
+def test_overlong_password_is_just_wrong(tmp_path: Path) -> None:
+    """Bcrypt raises above 72 bytes; that must be a 401, not a 500."""
+    client, vid = _client_with_vehicle(tmp_path)
+
+    r = client.post(f"/api/v1/vehicles/{vid}/doors/lock", auth=(USERNAME, "p" * 80))
+
+    assert r.status_code == 401

@@ -120,6 +120,8 @@ class SystemStatus(BaseModel):
     # Whether Basic Auth is configured. Vehicle command endpoints fail closed
     # without it, so the dashboard uses this to lock its controls and explain why.
     authEnabled: bool = False
+    # Whether the main meter is being read, so an overload would be noticed.
+    overloadProtection: bool = False
     currentConsumptionAmps: float | None = None
     homeMaxAmps: float
     region: str

@@ -567,4 +567,14 @@ def verify_auth(body: AuthVerifyBody) -> JSONResponse:
     )
     if not valid:
         raise HTTPException(status_code=401, detail="Invalid credentials.")
+    try:
+        security.validate_credentials(body.username, body.password)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"These credentials are correct but cannot be used to sign in. {exc} "
+                "See 'Lost or unusable credentials' in the quick-start guide."
+            ),
+        ) from exc
     return JSONResponse({"valid": True}, status_code=200)

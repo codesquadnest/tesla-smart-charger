@@ -17,9 +17,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from tesla_smart_charger import constants, logger, security, telemetry_cache
+from tesla_smart_charger import (
+    constants,
+    logger,
+    meter_health,
+    security,
+    telemetry_cache,
+)
 from tesla_smart_charger.app_config import AppConfig
-from tesla_smart_charger.cron import em_cron
 from tesla_smart_charger.handlers import overload_handler
 from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.tesla_api import TeslaAPI
@@ -46,9 +51,10 @@ def init(
 
 
 def _overload_protection_active() -> bool:
-    """Whether the energy monitor runs and has delivered a reading."""
-    running = _monitor_active_fn is not None and _monitor_active_fn()
-    return running and em_cron.LAST_CONSUMPTION_AMPS is not None
+    """Whether a home overload would be noticed and handled right now."""
+    return meter_health.overload_protection_active(
+        monitor_active=_monitor_active_fn is not None and _monitor_active_fn()
+    )
 
 
 class ChargeLimitBody(BaseModel):
@@ -202,8 +208,8 @@ def set_charge_amps(vehicle_id: str, body: ChargeAmpsBody) -> JSONResponse:
         raise HTTPException(
             status_code=409,
             detail=(
-                "An overload session took over while the amps were being set "
-                "and is lowering them again"
+                "An overload session took over while the amps were being set, "
+                "so they may not have been kept"
             ),
         )
     return JSONResponse(

@@ -239,7 +239,7 @@ function ChargeAmpsForm({ vehicle: v, overloadActive, overloadProtected }: Props
       </p>
       {v.enabled && !overloadProtected && (
         <Alert type="warning">
-          The energy monitor is off or has no reading, so nothing will lower these amps if your
+          The energy monitor is off or cannot be read, so nothing will lower these amps if your
           home goes over its limit.
         </Alert>
       )}

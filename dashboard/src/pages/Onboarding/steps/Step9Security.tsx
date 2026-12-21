@@ -2,6 +2,7 @@ import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
+import { passwordError, usernameError } from '@/lib/credentials'
 
 interface Props {
   state: WizardState
@@ -13,7 +14,10 @@ interface Props {
 export function Step9Security({ state, update, next, back }: Props) {
   const valid =
     !state.authEnabled ||
-    (state.authUsername.trim().length > 0 && state.authPassword.trim().length >= 8)
+    (state.authUsername.trim().length > 0 &&
+      state.authPassword.trim().length >= 8 &&
+      !usernameError(state.authUsername) &&
+      !passwordError(state.authPassword))
 
   return (
     <div className="space-y-6">
@@ -60,6 +64,7 @@ export function Step9Security({ state, update, next, back }: Props) {
               info="HTTP Basic Auth username. Used to access the dashboard and API."
               value={state.authUsername}
               onChange={(e) => update({ authUsername: e.target.value.trim() })}
+              error={usernameError(state.authUsername)}
             />
             <Input
               label="Password"
@@ -72,7 +77,7 @@ export function Step9Security({ state, update, next, back }: Props) {
                 state.authPassword.trim().length > 0 &&
                 state.authPassword.trim().length < 8
                   ? 'Password must be at least 8 characters.'
-                  : undefined
+                  : passwordError(state.authPassword)
               }
             />
           </>

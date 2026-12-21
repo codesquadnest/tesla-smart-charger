@@ -12,6 +12,7 @@ import { SignInForm } from '@/components/auth/SignInForm'
 import { useCommandAuth } from '@/hooks/useCommandAuth'
 import { useStatus } from '@/hooks/useStatus'
 import { signIn, signOut } from '@/lib/authStore'
+import { passwordError, usernameError } from '@/lib/credentials'
 import { Save, ShieldCheck, ShieldOff } from 'lucide-react'
 import type { SystemConfig } from '@/lib/types'
 
@@ -330,6 +331,7 @@ function SecuritySection({ config }: { config: SystemConfig }) {
                 label="Username"
                 value={form.username}
                 onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+                error={usernameError(form.username)}
               />
               <Input
                 label="New password"
@@ -337,6 +339,7 @@ function SecuritySection({ config }: { config: SystemConfig }) {
                 value={form.password}
                 onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
                 hint="Enter your current password again to keep it."
+                error={passwordError(form.password)}
               />
             </>
           )}

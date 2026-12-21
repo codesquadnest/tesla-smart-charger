@@ -69,6 +69,7 @@ export interface SystemStatus {
   // Whether Basic Auth is configured. Vehicle commands fail closed without it,
   // so the dashboard locks its controls and explains why when this is false.
   authEnabled: boolean
+  overloadProtection: boolean
   currentConsumptionAmps: number | null
   homeMaxAmps: number
   region: string

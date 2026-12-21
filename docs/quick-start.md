@@ -272,8 +272,20 @@ Credentials are held for that browser tab only and cleared when you close it,
 so each new tab signs in again. Use the **Lock** button to sign out early.
 
 Once Basic Auth is on, changing or switching it off needs the current
-credentials. If you lose them, stop the app, set `auth.enabled` to `false` in
-`config/system.json`, start it again and set new ones.
+credentials.
+
+### Lost or unusable credentials
+
+> **Upgrading?** Usernames and passwords with accented or other non-ASCII
+> characters, usernames with a colon, and passwords over 72 characters can no
+> longer be saved, because they never worked for signing in to the controls. If
+> yours is one of these, you now have to reset it as described below. You could
+> previously overwrite it in Settings without signing in.
+
+1. Stop the app.
+2. In `config/system.json`, set `enabled` under `auth` to `false`.
+3. Start the app and set new credentials under **Settings → Security**. Do this
+   straight away: until then, anyone who can reach the app can set them.
 
 Leaving Basic Auth off is a supported choice — the energy monitor and automatic
 overload handling work exactly the same either way. You simply get no manual

@@ -370,6 +370,46 @@ def test_manual_change_outlasting_a_whole_session_is_lowered() -> None:
 
 
 @pytest.mark.usefixtures("_idle_session")
+@pytest.mark.parametrize("finishes", ["before takeover", "during throttle"])
+def test_manual_lowering_is_not_raised_unnoticed(finishes: str) -> None:
+    """A lower manual value is kept, or the caller hears it may not have been."""
+    app_config = _overload_config()
+    vehicle = app_config.vehicles[0]
+    kept: list[bool] = []
+    limits: list[int] = []
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
+        overload_handler.threading, "Thread"
+    ):
+        api = api_cls.return_value
+
+        def _read() -> dict:
+            if finishes == "before takeover":
+                kept.append(overload_handler.set_manual_amps(vehicle, 8))
+            return _charging_data(20)
+
+        def _in_flight(_amps: int) -> None:
+            if finishes == "during throttle":
+                overload_handler.trigger_overload(app_config)
+
+        api.get_vehicle_data.side_effect = _read
+        api.set_charging_amps.side_effect = _in_flight
+        api.set_charge_amp_limit.side_effect = limits.append
+        if finishes == "before takeover":
+            overload_handler.trigger_overload(app_config)
+        else:
+            kept.append(overload_handler.set_manual_amps(vehicle, 8))
+
+    expected = {
+        "before takeover": ([True], [8]),
+        "during throttle": ([False], [10]),
+    }
+    assert (kept, limits) == expected[finishes]
+    assert overload_handler._intended_amps == {"vehicle-1": 8.0}
+    assert overload_handler._applied_amps == {"vehicle-1": 8}
+
+
+@pytest.mark.usefixtures("_idle_session")
 def test_sleeping_vehicles_do_not_block_manual_amps() -> None:
     """Checking cars that turn out to be asleep is not reported as a session."""
     app_config = _overload_config()

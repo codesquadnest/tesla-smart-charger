@@ -65,19 +65,25 @@ def _end_trigger(*, started: bool) -> None:
             _session_active = False
 
 
-def _take_control(vehicle_id: str, intended: float, applied: int) -> None:
+def _take_control(vehicle_id: str, intended: float, applied: int) -> int:
     """
     Mark the session active and record what it is about to do to a vehicle.
 
     Called before the throttle command is sent.  A manual change that finishes
     earlier is overridden by that command; one that finishes later finds
     *applied* here and lowers the amps again itself.
+
+    Returns the amps to apply: *applied*, or less when a manual change that just
+    finished asked for less.
     """
     global _session_active
     with _session_lock:
         _session_active = True
+        if vehicle_id in _intended_amps:
+            applied = min(applied, int(_intended_amps[vehicle_id]))
         _intended_amps.setdefault(vehicle_id, intended)
         _applied_amps[vehicle_id] = applied
+        return applied
 
 
 def set_manual_amps(vehicle: VehicleConfig, amps: int) -> bool:
@@ -86,7 +92,8 @@ def set_manual_amps(vehicle: VehicleConfig, amps: int) -> bool:
 
     Refused while a session is active.  A session never waits for a manual
     change in flight, so when one took control meanwhile the amps are lowered
-    again here.  Returns False in that case, True when *amps* was kept.
+    again here.  Returns False if a session's own value may have replaced
+    *amps*, in either direction.
     """
     with _session_lock:
         if _session_active:
@@ -108,8 +115,12 @@ def set_manual_amps(vehicle: VehicleConfig, amps: int) -> bool:
             if _session_active or _trigger_running:
                 _intended_amps[vehicle.id] = float(amps)
             applied = _applied_amps.get(vehicle.id)
-        if applied is None or amps <= applied:
+            if applied is not None and amps < applied:
+                _applied_amps[vehicle.id] = amps
+        if applied is None or amps == applied:
             return True
+        if amps < applied:
+            return False
         try:
             api.set_charge_amp_limit(applied)
         except HTTPException:
@@ -419,7 +430,7 @@ def _start_session(app_config: AppConfig) -> bool:
             current = float(data["charge_state"]["charger_actual_current"])
             new_limit = round(current * cfg.downStepPercentage)
             new_limit = max(int(vehicle.chargerMinAmps), new_limit)
-            _take_control(vehicle.id, intended, new_limit)
+            new_limit = _take_control(vehicle.id, intended, new_limit)
             try:
                 api.set_charge_amp_limit(new_limit)
                 telemetry_cache.invalidate(vehicle.id)
