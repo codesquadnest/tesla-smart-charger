@@ -22,11 +22,11 @@ import urllib.parse
 from typing import Annotated, Any
 
 import requests
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from tesla_smart_charger import constants, logger
+from tesla_smart_charger import constants, logger, security
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.security import check_password, hash_password
@@ -517,9 +517,16 @@ class AuthVerifyBody(BaseModel):
     password: str
 
 
-@router.post("/api/v1/auth/setup")
+@router.post(
+    "/api/v1/auth/setup",
+    dependencies=[Depends(security.require_auth_if_configured)],
+)
 def setup_auth(body: AuthSetupBody) -> JSONResponse:
-    """Enable or disable HTTP Basic Auth and optionally set credentials."""
+    """
+    Enable or disable HTTP Basic Auth and optionally set credentials.
+
+    Open for first-time setup; afterwards the current credentials are required.
+    """
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
 
@@ -531,6 +538,10 @@ def setup_auth(body: AuthSetupBody) -> JSONResponse:
                 status_code=400,
                 detail="username and password are required when enabling auth.",
             )
+        try:
+            security.validate_credentials(body.username, body.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         updates["auth"]["username"] = body.username
         updates["auth"]["passwordHash"] = hash_password(body.password)
     else:

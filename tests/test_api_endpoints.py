@@ -8,6 +8,7 @@ uses FastAPI's TestClient for HTTP calls.  No real Tesla API or DB calls are mad
 
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -384,8 +385,109 @@ def test_auth_disable(tmp_path: Path) -> None:
         "/api/v1/auth/setup",
         json={"enabled": True, "username": "admin", "password": "s3cr3t"},
     )
-    client.post("/api/v1/auth/setup", json={"enabled": False})
+    r = client.post(
+        "/api/v1/auth/setup", json={"enabled": False}, auth=("admin", "s3cr3t")
+    )
+    assert r.status_code == 200
     assert app_cfg.system.auth.enabled is False
+
+
+OWNER = ("owner", "owner-password")
+
+
+def _client_with_auth(tmp_path: Path) -> tuple[TestClient, AppConfig, str]:
+    """Return a client for an app with one vehicle and Basic Auth configured."""
+    app, app_cfg = _make_app(tmp_path)
+    client = TestClient(app)
+    vid = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD).json()["id"]
+    r = client.post(
+        "/api/v1/auth/setup",
+        json={"enabled": True, "username": OWNER[0], "password": OWNER[1]},
+    )
+    assert r.status_code == 200
+    return client, app_cfg, vid
+
+
+@pytest.mark.parametrize("auth", [None, ("owner", "guess"), ("x", "y")])
+@pytest.mark.parametrize(
+    "body",
+    [{"enabled": True, "username": "x", "password": "y"}, {"enabled": False}],
+)
+def test_auth_setup_needs_the_current_credentials(
+    tmp_path: Path, body: dict, auth: tuple[str, str] | None
+) -> None:
+    """Nobody can replace or switch off credentials they do not hold."""
+    client, app_cfg, _ = _client_with_auth(tmp_path)
+    before = app_cfg.system.auth
+
+    r = client.post("/api/v1/auth/setup", json=body, auth=auth)
+
+    assert r.status_code == 401
+    assert app_cfg.system.auth == before
+
+
+def test_auth_setup_changes_credentials_with_the_current_ones(tmp_path: Path) -> None:
+    """The owner can change the password, after which the old one stops working."""
+    client, _, vid = _client_with_auth(tmp_path)
+    body = {"enabled": True, "username": "owner", "password": "new-password"}
+
+    assert client.post("/api/v1/auth/setup", json=body, auth=OWNER).status_code == 200
+    path = f"/api/v1/vehicles/{vid}"
+    assert client.patch(path, json={"name": "A"}, auth=OWNER).status_code == 401
+    new = ("owner", "new-password")
+    assert client.patch(path, json={"name": "A"}, auth=new).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        ("owner", "pässword"),
+        ("öwner", "password"),
+        ("a:b", "password"),
+        ("a", "x" * 73),
+    ],
+)
+def test_auth_setup_rejects_credentials_that_cannot_sign_in(
+    tmp_path: Path, username: str, password: str
+) -> None:
+    """Saving credentials Basic Auth cannot carry would lock the owner out."""
+    app, app_cfg = _make_app(tmp_path)
+
+    r = TestClient(app).post(
+        "/api/v1/auth/setup",
+        json={"enabled": True, "username": username, "password": password},
+    )
+
+    assert r.status_code == 400
+    assert app_cfg.system.auth.enabled is False
+
+
+def test_vehicle_changes_need_credentials_once_configured(tmp_path: Path) -> None:
+    """Adding, editing and removing vehicles are refused without signing in."""
+    client, app_cfg, vid = _client_with_auth(tmp_path)
+    path = f"/api/v1/vehicles/{vid}"
+    before = app_cfg.vehicles[0]
+
+    responses = [
+        client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD),
+        client.patch(path, json={"teslaHttpProxy": "https://evil.example"}),
+        client.delete(path),
+    ]
+
+    assert [r.status_code for r in responses] == [401, 401, 401]
+    assert app_cfg.vehicles == [before]
+
+
+def test_vehicle_changes_work_with_credentials(tmp_path: Path) -> None:
+    """Signing in restores add, edit and remove; reading never needed it."""
+    client, _, vid = _client_with_auth(tmp_path)
+    path = f"/api/v1/vehicles/{vid}"
+
+    assert client.get(path).status_code == 200
+    assert client.patch(path, json={"name": "A"}, auth=OWNER).status_code == 200
+    assert client.delete(path, auth=OWNER).status_code == 200
+    r = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD, auth=OWNER)
+    assert r.status_code == 201
 
 
 # ─── GET /api/v1/history ──────────────────────────────────────────────────────
@@ -428,3 +530,35 @@ def test_auth_callback_invalid_state_returns_html_error(tmp_path: Path) -> None:
     assert "text/html" in r.headers["content-type"]
     assert "tesla-auth-callback" in r.text
     assert "Invalid or expired" in r.text
+
+
+# ─── Adding a missing VIN ─────────────────────────────────────────────────────
+
+
+def test_missing_vin_can_be_added(tmp_path: Path) -> None:
+    """Migrated vehicles may lack the VIN that vehicle controls need."""
+    app, app_cfg = _make_app(tmp_path)
+    client = TestClient(app)
+    vid = client.post("/api/v1/vehicles", json={**VEHICLE_PAYLOAD, "vin": ""}).json()[
+        "id"
+    ]
+
+    r = client.patch(f"/api/v1/vehicles/{vid}", json={"vin": "5YJYGDEE1MF000001"})
+
+    assert r.status_code == 200
+    assert app_cfg.vehicles[0].vin == "5YJYGDEE1MF000001"
+
+
+@pytest.mark.parametrize(
+    "vin", ["", "5YJYGDEE1MF00000", "5YJYGDEE1MF0000011", "5YJYGDEE1MF00000O", "../x"]
+)
+def test_invalid_vin_is_rejected(tmp_path: Path, vin: str) -> None:
+    """The VIN becomes part of the command URL, so only real ones are stored."""
+    app, app_cfg = _make_app(tmp_path)
+    client = TestClient(app)
+    vid = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD).json()["id"]
+
+    r = client.patch(f"/api/v1/vehicles/{vid}", json={"vin": vin})
+
+    assert r.status_code == 422
+    assert app_cfg.vehicles[0].vin == VEHICLE_PAYLOAD["vin"]

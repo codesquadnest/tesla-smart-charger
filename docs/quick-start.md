@@ -204,12 +204,13 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 | Setting | Description |
 |---------|-------------|
 | `auth.enabled` | Enable HTTP Basic Auth. Required for the manual vehicle controls — see [Vehicle controls](#vehicle-controls). Does **not** protect the rest of the API. |
-| `auth.username` | Basic Auth username. |
+| `auth.username` | Basic Auth username. ASCII only, without a colon. |
 | `auth.passwordHash` | Stored password hash (never returned by the API). |
 
 > **Warning:** Basic Auth covers only the vehicle command endpoints
-> (see the table under [Vehicle controls](#vehicle-controls)). Status,
-> vehicle CRUD, config and `/overload` remain open to anyone who can reach the
+> (see the table under [Vehicle controls](#vehicle-controls)), adding, editing
+> and removing vehicles, and changing the credentials themselves. Status,
+> config and `/overload` remain open to anyone who can reach the
 > API port. Keep the app on a trusted network — enabling Basic Auth is not a
 > substitute for that.
 
@@ -218,20 +219,21 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 ## Vehicle controls
 
 The dashboard can wake a car, control charging, climate, locks, Sentry Mode and
-lights, and force a telemetry refetch. These change your car's physical state, so they are the one part of
-the API that requires authentication — and they **fail closed**: with Basic
-Auth switched off the endpoints refuse the request rather than allowing it.
+lights, and force a telemetry refetch. These change your car's physical state,
+so they always require authentication and **fail closed**: with Basic Auth
+switched off the endpoints refuse the request rather than allowing it. The car
+needs a VIN; add a missing one under **Vehicles → Edit**.
 
 | Endpoint | Effect |
 |---|---|
 | `POST /api/v1/vehicles/{id}/wake` | Asks Tesla to wake the car. Returns `202` as soon as Tesla accepts — the car takes a few more seconds to come online. |
 | `POST /api/v1/vehicles/{id}/charge-limit` | Sets the target state of charge. Body: `{"percent": 50-100}`. |
 | `POST /api/v1/vehicles/{id}/refresh` | Drops cached telemetry and refetches in the background. Returns `202`; fresh data arrives on a later poll. |
-| `POST /api/v1/vehicles/{id}/charge/start`, `/charge/stop` | Starts or stops charging. |
-| `POST /api/v1/vehicles/{id}/charge-amps` | Sets the charging amps. Body: `{"amps": 16}`, a whole number between the vehicle's `chargerMinAmps` and `chargerMaxAmps`. Refused with `409` during an overload session. |
-| `POST /api/v1/vehicles/{id}/charge-port/open`, `/charge-port/close` | Opens or closes the charge port. |
-| `POST /api/v1/vehicles/{id}/climate/start`, `/climate/stop` | Starts or stops climate preconditioning. |
-| `POST /api/v1/vehicles/{id}/doors/lock`, `/doors/unlock` | Locks or unlocks the car. |
+| `POST /api/v1/vehicles/{id}/charge/start`<br>`POST /api/v1/vehicles/{id}/charge/stop` | Starts or stops charging. |
+| `POST /api/v1/vehicles/{id}/charge-amps` | Sets the charging amps. Body: `{"amps": 16}`, a whole number between the vehicle's `chargerMinAmps` and `chargerMaxAmps`. Refused with `409` during an overload session, and for a disabled vehicle. |
+| `POST /api/v1/vehicles/{id}/charge-port/open`<br>`POST /api/v1/vehicles/{id}/charge-port/close` | Opens or closes the charge port. |
+| `POST /api/v1/vehicles/{id}/climate/start`<br>`POST /api/v1/vehicles/{id}/climate/stop` | Starts or stops climate preconditioning. |
+| `POST /api/v1/vehicles/{id}/doors/lock`<br>`POST /api/v1/vehicles/{id}/doors/unlock` | Locks or unlocks the car. |
 | `POST /api/v1/vehicles/{id}/sentry-mode` | Turns Sentry Mode on or off. Body: `{"on": true}`. |
 | `POST /api/v1/vehicles/{id}/flash-lights` | Flashes the headlights. |
 
@@ -241,12 +243,23 @@ Auth switched off the endpoints refuse the request rather than allowing it.
 
 ### Manual amps and overload protection
 
-- During an overload session, manual amps are refused. The session restores the
-  amps that were set before it started, so a value you set earlier is kept.
+- During an overload session, manual amps are refused.
+- Once consumption is back under the limit, the session tries to raise the amps
+  step by step, up to what each car was set to when the session took it over.
+- **The previous amps do not always come back, so check them after a session.**
+  The car stays at the lowered amps if the session ends first: the overload
+  outlasts `maxSessionDuration`, every car is already at its minimum, charging
+  stops, the energy monitor cannot be read, or the app restarts. A later session
+  then treats the lowered value as the one to return to.
 - Outside a session, a manual value can still push the house over
-  `homeMaxAmps`. The energy monitor then starts a session and lowers it, as it
-  would for a value set in the Tesla app. Without the monitor running, nothing
-  lowers it.
+  `homeMaxAmps`. The energy monitor then starts a session and lowers it, but
+  never below the vehicle's `chargerMinAmps`. If the house is still over the
+  limit at that point, the session ends and nothing more is reduced.
+- Nothing lowers it if the energy monitor is off or cannot be read. The
+  dashboard warns you when there is no reading, and the API answers with
+  `"overloadProtection": false`.
+- Disabled vehicles are not covered by overload handling, so their amps cannot
+  be set here.
 
 ### Enabling them
 
@@ -257,6 +270,10 @@ Auth switched off the endpoints refuse the request rather than allowing it.
 
 Credentials are held for that browser tab only and cleared when you close it,
 so each new tab signs in again. Use the **Lock** button to sign out early.
+
+Once Basic Auth is on, changing or switching it off needs the current
+credentials. If you lose them, stop the app, set `auth.enabled` to `false` in
+`config/system.json`, start it again and set new ones.
 
 Leaving Basic Auth off is a supported choice — the energy monitor and automatic
 overload handling work exactly the same either way. You simply get no manual

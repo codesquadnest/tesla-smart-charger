@@ -8,6 +8,10 @@ import { Input, Select } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
 import { Spinner } from '@/components/ui/Spinner'
 import { authApi } from '@/api/auth'
+import { SignInForm } from '@/components/auth/SignInForm'
+import { useCommandAuth } from '@/hooks/useCommandAuth'
+import { useStatus } from '@/hooks/useStatus'
+import { signIn, signOut } from '@/lib/authStore'
 import { Save, ShieldCheck, ShieldOff } from 'lucide-react'
 import type { SystemConfig } from '@/lib/types'
 
@@ -222,6 +226,9 @@ function CircuitSection({ config }: { config: SystemConfig }) {
 
 function SecuritySection({ config }: { config: SystemConfig }) {
   const qc = useQueryClient()
+  const { data: status } = useStatus()
+  const signedIn = useCommandAuth()
+  const locked = Boolean(status?.authEnabled) && !signedIn
   const [mode, setMode] = useState<'view' | 'edit'>('view')
   const [form, setForm] = useState({
     enabled: config.auth.enabled,
@@ -237,6 +244,8 @@ function SecuritySection({ config }: { config: SystemConfig }) {
     setError('')
     try {
       await authApi.setupBasicAuth(form)
+      if (form.enabled) signIn(form.username, form.password)
+      else signOut()
       // Refresh config so the Security view reflects the new auth state.
       await qc.invalidateQueries({ queryKey: ['config'] })
       await qc.invalidateQueries({ queryKey: ['status'] })
@@ -274,8 +283,8 @@ function SecuritySection({ config }: { config: SystemConfig }) {
             <>
               <ShieldOff size={20} className="text-slate-400" />
               <span className="text-slate-500">
-                Authentication disabled — vehicle controls (wake, charge limit,
-                refresh) are locked until you enable it.
+                Authentication disabled — vehicle controls are locked until you
+                enable it.
               </span>
             </>
           )}
@@ -284,14 +293,27 @@ function SecuritySection({ config }: { config: SystemConfig }) {
 
       {mode === 'view' && (
         <p className="text-xs text-slate-400 mt-3">
-          Basic Auth only covers the wake / charge-limit / refresh commands —
-          the dashboard and the rest of the API stay open to anyone who can
-          reach this port. Don't expose this app directly to the internet; put
+          Basic Auth only covers vehicle controls, vehicle changes and these
+          credentials. The dashboard and the rest of the API, including the
+          other settings on this page, stay open to anyone who can reach this
+          port. Don't expose this app directly to the internet; put
           it behind a firewall, VPN, or a reverse proxy with its own auth.
         </p>
       )}
 
-      {mode === 'edit' && (
+      {mode === 'edit' && locked && (
+        <div className="space-y-3">
+          <SignInForm
+            title="Sign in to change security settings"
+            text="Changing these settings requires your current Basic Auth credentials."
+          />
+          <Button variant="secondary" size="sm" onClick={() => setMode('view')}>
+            Cancel
+          </Button>
+        </div>
+      )}
+
+      {mode === 'edit' && !locked && (
         <div className="space-y-4">
           <label className="flex items-center gap-2 text-sm cursor-pointer">
             <input
@@ -314,7 +336,7 @@ function SecuritySection({ config }: { config: SystemConfig }) {
                 type="password"
                 value={form.password}
                 onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-                hint="Leave blank to keep the existing password."
+                hint="Enter your current password again to keep it."
               />
             </>
           )}

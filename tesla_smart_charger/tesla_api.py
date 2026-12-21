@@ -92,6 +92,9 @@ class TeslaAPI:
             tsc_logger.debug(msg)
         else:
             tsc_logger.error(msg)
+        # A 401 to our own client means its dashboard credentials are wrong.
+        if status == 401:
+            status = 502
         raise HTTPException(status_code=status, detail=msg) from exc
 
     # ─── API methods ───────────────────────────────────────────────────────────
@@ -153,13 +156,23 @@ class TeslaAPI:
             tsc_logger.debug(response)
         return response.get("response", {})
 
+    def set_charge_amp_limit(self, amp_limit: int) -> dict:
+        """
+        Command this vehicle to set its charging amp limit.
+
+        Failed requests are retried.  A refusal by the vehicle is raised at once,
+        so it neither counts as done nor holds up the other vehicles.
+        """
+        response = self._post_charge_amp_limit(amp_limit)
+        self._raise_on_rejection(response, "set_charging_amps")
+        return response
+
     @retry(
         wait_exponential_multiplier=constants.REQUEST_DELAY_MS,
         wait_exponential_max=5000,
         stop_max_attempt_number=5,
     )
-    def set_charge_amp_limit(self, amp_limit: int) -> dict:
-        """Command this vehicle to set its charging amp limit."""
+    def _post_charge_amp_limit(self, amp_limit: int) -> dict:
         # Use the VIN (17 chars) for command URLs — the tesla-http-proxy rejects
         # numeric Fleet API IDs in command paths.
         vehicle_id = self.vehicle.vin or self.vehicle.teslaVehicleId
@@ -308,7 +321,7 @@ class TeslaAPI:
         Set the charging amps on behalf of a user.
 
         Unlike ``set_charge_amp_limit``, which the overload handler uses, this
-        is not retried and reports a refusal by the vehicle as an error.
+        is not retried.
         """
         return self._send_vin_command("set_charging_amps", {"charging_amps": amps})
 

@@ -1,11 +1,11 @@
 """Tests for the overload handler — updated for v2 multi-vehicle architecture."""
 
 import threading
-import time
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.handlers import overload_handler
@@ -258,107 +258,157 @@ def _charging_data(request_amps: int) -> dict:
     }
 
 
-def _attempt_manual_change() -> bool:
-    """Return whether a manual amps change is currently allowed."""
-    try:
-        with overload_handler.manual_amps_change():
-            return True
-    except overload_handler.ManualAmpsRefusedError:
-        return False
+def _overload_config() -> AppConfig:
+    app_config = _make_app_config(home_max_amps=30.0)
+    app_config._vehicles = [_make_vehicle()]
+    return app_config
 
 
 @pytest.mark.usefixtures("_idle_session")
-def test_manual_amps_refused_before_the_initial_downstep() -> None:
-    """The session is claimed before vehicle data is read, not once it spawns."""
-    app_config = _make_app_config()
-    app_config._vehicles = [_make_vehicle()]
-    allowed: list[bool] = []
-
-    def _read_data() -> dict:
-        allowed.append(_attempt_manual_change())
-        return _charging_data(20)
-
+def test_session_starts_with_the_requested_amps() -> None:
+    """The trigger throttles, marks the session active and keeps the request."""
     with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
         overload_handler.threading, "Thread"
     ) as thread_cls:
-        api_cls.return_value.get_vehicle_data.side_effect = _read_data
-        started, _ = overload_handler.trigger_overload(app_config)
+        api_cls.return_value.get_vehicle_data.return_value = _charging_data(20)
+        started, _ = overload_handler.trigger_overload(_overload_config())
 
     assert started is True
-    assert allowed == [False]
     assert overload_handler.is_session_active() is True
     api_cls.return_value.set_charge_amp_limit.assert_called_once_with(10)
     assert thread_cls.call_args.kwargs["args"][1] == {"vehicle-1": 20.0}
 
 
 @pytest.mark.usefixtures("_idle_session")
-def test_session_waits_for_an_in_flight_manual_change() -> None:
-    """A manual value sent just before a session is the one it restores."""
-    app_config = _make_app_config()
-    app_config._vehicles = [_make_vehicle()]
-    requested = {"amps": 24}
-    real_thread = threading.Thread
+def test_manual_amps_refused_during_a_session() -> None:
+    """Nothing is sent to the vehicle while a session is active."""
+    overload_handler._set_session(active=True)
 
-    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
-        overload_handler.threading, "Thread"
-    ) as thread_cls:
-        api_cls.return_value.get_vehicle_data.side_effect = lambda: _charging_data(
-            requested["amps"]
-        )
-        trigger = real_thread(
-            target=overload_handler.trigger_overload, args=(app_config,)
-        )
-        with overload_handler.manual_amps_change():
-            trigger.start()
-            deadline = time.monotonic() + 5
-            while (
-                not overload_handler.is_session_active()
-                and time.monotonic() < deadline
-            ):
-                time.sleep(0.01)
-            api_cls.return_value.get_vehicle_data.assert_not_called()
-            requested["amps"] = 12
-        trigger.join(timeout=5)
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, pytest.raises(
+        overload_handler.ManualAmpsRefusedError
+    ):
+        overload_handler.set_manual_amps(_make_vehicle(), 25)
 
-    assert thread_cls.call_args.kwargs["args"][1] == {"vehicle-1": 12.0}
+    api_cls.return_value.set_charging_amps.assert_not_called()
 
 
 @pytest.mark.usefixtures("_idle_session")
-def test_session_released_when_nothing_is_charging() -> None:
-    """A trigger that starts nothing must not keep manual control locked out."""
-    app_config = _make_app_config()
-    app_config._vehicles = [_make_vehicle()]
+def test_throttle_does_not_wait_for_a_manual_change() -> None:
+    """
+    A manual change that hangs must not hold back the throttle.
+
+    When it does land, the amps are lowered again and the user's value becomes
+    the one to ramp back up to.
+    """
+    release = threading.Event()
+    manual_sent = threading.Event()
+    throttled = threading.Event()
+    limits: list[int] = []
+    results: list[bool] = []
+
+    def _hang(_amps: int) -> None:
+        manual_sent.set()
+        release.wait(30)
+
+    def _throttle(amps: int) -> None:
+        limits.append(amps)
+        throttled.set()
+
+    app_config = _overload_config()
+    real_thread = threading.Thread
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
+        overload_handler.threading, "Thread"
+    ) as thread_cls:
+        api = api_cls.return_value
+        api.get_vehicle_data.return_value = _charging_data(20)
+        api.set_charging_amps.side_effect = _hang
+        api.set_charge_amp_limit.side_effect = _throttle
+        manual = real_thread(
+            target=lambda: results.append(
+                overload_handler.set_manual_amps(app_config.vehicles[0], 24)
+            ),
+            daemon=True,
+        )
+        manual.start()
+        assert manual_sent.wait(5)
+        trigger = real_thread(
+            target=overload_handler.trigger_overload, args=(app_config,), daemon=True
+        )
+        trigger.start()
+        throttled_in_time = throttled.wait(2)
+        release.set()
+        trigger.join(5)
+        manual.join(5)
+
+    assert throttled_in_time
+    assert limits == [10, 10]
+    assert results == [False]
+    assert thread_cls.call_args.kwargs["args"][1] == {"vehicle-1": 24.0}
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_manual_change_outlasting_a_whole_session_is_lowered() -> None:
+    """A session that came and went during the command still counts."""
+    app_config = _overload_config()
+
+    def _session_meanwhile(_amps: int) -> None:
+        overload_handler.trigger_overload(app_config)
+        overload_handler._set_session(active=False)
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
+        overload_handler.threading, "Thread"
+    ):
+        api = api_cls.return_value
+        api.get_vehicle_data.return_value = _charging_data(20)
+        api.set_charging_amps.side_effect = _session_meanwhile
+        assert overload_handler.set_manual_amps(app_config.vehicles[0], 24) is False
+        assert [c.args for c in api.set_charge_amp_limit.call_args_list] == [(10,)] * 2
+
+        api.set_charging_amps.side_effect = None
+        assert overload_handler.set_manual_amps(app_config.vehicles[0], 24) is True
+        assert api.set_charge_amp_limit.call_count == 2
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_sleeping_vehicles_do_not_block_manual_amps() -> None:
+    """Checking cars that turn out to be asleep is not reported as a session."""
+    app_config = _overload_config()
+    seen: list[tuple[bool, bool]] = []
+
+    def _asleep() -> dict:
+        kept = overload_handler.set_manual_amps(app_config.vehicles[0], 12)
+        seen.append((overload_handler.is_session_active(), kept))
+        raise HTTPException(status_code=408, detail="asleep")
 
     with patch.object(overload_handler, "TeslaAPI") as api_cls:
-        api_cls.return_value.get_vehicle_data.return_value = {"state": "asleep"}
+        api_cls.return_value.get_vehicle_data.side_effect = _asleep
         started, _ = overload_handler.trigger_overload(app_config)
 
     assert started is False
-    assert _attempt_manual_change() is True
+    assert seen == [(False, True)]
 
 
 @pytest.mark.usefixtures("_idle_session")
 def test_session_released_when_the_trigger_crashes() -> None:
-    """An unexpected error during the downstep must release the session."""
-    app_config = _make_app_config()
-    app_config._vehicles = [_make_vehicle()]
+    """An unexpected error while starting must not leave a session behind."""
+    app_config = _overload_config()
 
     with patch.object(overload_handler, "TeslaAPI") as api_cls:
-        api_cls.return_value.get_vehicle_data.side_effect = RuntimeError("boom")
-        with pytest.raises(RuntimeError):
-            overload_handler.trigger_overload(app_config)
+        api_cls.return_value.get_vehicle_data.return_value = _charging_data(20)
+        api_cls.return_value.set_charge_amp_limit.side_effect = RuntimeError("boom")
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                overload_handler.trigger_overload(app_config)
 
     assert overload_handler.is_session_active() is False
 
 
 @pytest.mark.usefixtures("_idle_session")
 def test_second_trigger_is_refused_while_active() -> None:
-    """Only one session can be claimed at a time."""
-    app_config = _make_app_config()
-    app_config._vehicles = [_make_vehicle()]
+    """Only one session can run at a time."""
     overload_handler._set_session(active=True)
 
-    started, reason = overload_handler.trigger_overload(app_config)
+    started, reason = overload_handler.trigger_overload(_overload_config())
 
     assert started is False
     assert "already active" in reason
@@ -366,8 +416,170 @@ def test_second_trigger_is_refused_while_active() -> None:
 
 
 @pytest.mark.usefixtures("_idle_session")
-def test_concurrent_manual_changes_are_refused() -> None:
-    """Two manual changes never overlap, and the lock is released afterwards."""
-    with overload_handler.manual_amps_change():
-        assert _attempt_manual_change() is False
-    assert _attempt_manual_change() is True
+def test_concurrent_manual_changes_are_refused_per_vehicle() -> None:
+    """A second change for the same car is refused; other cars are unaffected."""
+    vehicle = _make_vehicle()
+    outcomes: list[object] = []
+
+    def _nested(_amps: int) -> None:
+        if outcomes:
+            return
+        outcomes.append("outer")
+        with pytest.raises(overload_handler.ManualAmpsRefusedError):
+            overload_handler.set_manual_amps(vehicle, 10)
+        outcomes.append(
+            overload_handler.set_manual_amps(_make_vehicle(id="vehicle-2"), 10)
+        )
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls:
+        api_cls.return_value.set_charging_amps.side_effect = _nested
+        assert overload_handler.set_manual_amps(vehicle, 12) is True
+        assert overload_handler.set_manual_amps(vehicle, 12) is True
+
+    assert outcomes == ["outer", True]
+
+
+def _run_stabilisation(requested: int, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Run the stabilisation phase over the limit, with 6 A already applied."""
+    app_config = _overload_config()
+    monkeypatch.setattr(overload_handler, "_applied_amps", {"vehicle-1": 6})
+    monkeypatch.setattr(overload_handler.time, "sleep", lambda _secs: None)
+    readings = iter([57.0, 25.0, 25.0, 25.0])
+    monkeypatch.setattr(
+        overload_handler, "_get_consumption", lambda _em, _cfg: next(readings)
+    )
+    with patch.object(overload_handler, "TeslaAPI") as api_cls:
+        api_cls.return_value.get_vehicle_data.return_value = _charging_data(requested)
+        overload_handler._run_stabilisation_phase(MagicMock(), app_config)
+    return api_cls.return_value
+
+
+def test_stabilisation_lowers_amps_that_rose_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value landing after the throttle is lowered on the next reading."""
+    api = _run_stabilisation(25, monkeypatch)
+
+    api.set_charge_amp_limit.assert_called_once_with(6)
+
+
+def test_stabilisation_leaves_throttled_amps_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No repeated commands while the car stays at the applied amps."""
+    api = _run_stabilisation(6, monkeypatch)
+
+    api.set_charge_amp_limit.assert_not_called()
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_car_joining_mid_session_keeps_its_own_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ramp-up never raises a late joiner above the amps it asked for."""
+    app_config = _overload_config()
+    monkeypatch.setattr(overload_handler.time, "sleep", lambda _secs: None)
+    monkeypatch.setattr(
+        overload_handler, "_run_stabilisation_phase", lambda _em, _cfg: None
+    )
+    monkeypatch.setattr(overload_handler, "_save_event", lambda *_args: None)
+    monkeypatch.setattr(overload_handler, "_get_consumption", lambda _em, _cfg: 10.0)
+    monkeypatch.setattr(
+        overload_handler._em_controller,
+        "create_energy_monitor_controller",
+        lambda *_args: MagicMock(),
+    )
+    with patch.object(overload_handler, "TeslaAPI") as api_cls:
+        api_cls.return_value.get_vehicle_data.return_value = _charging_data(12)
+        overload_handler.handle_overload(app_config, {"another-car": 20.0})
+
+    api_cls.return_value.set_charge_amp_limit.assert_not_called()
+    assert overload_handler.is_session_active() is False
+
+
+# ─── Vehicles that refuse the throttle ────────────────────────────────────────
+
+
+def _refusing_api(refusing_id: str) -> tuple[MagicMock, dict[str, MagicMock]]:
+    """Return a TeslaAPI stand-in where one vehicle refuses every amps command."""
+    apis: dict[str, MagicMock] = {}
+
+    def _build(vehicle: VehicleConfig) -> MagicMock:
+        api = apis.setdefault(vehicle.id, MagicMock())
+        api.get_vehicle_data.return_value = _charging_data(20)
+        if vehicle.id == refusing_id:
+            api.set_charge_amp_limit.side_effect = HTTPException(
+                status_code=409, detail="refused"
+            )
+        return api
+
+    return MagicMock(side_effect=_build), apis
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_refused_downstep_does_not_start_a_session() -> None:
+    """A session that lowered nothing is not reported; the next poll retries."""
+    api_cls, _ = _refusing_api("vehicle-1")
+
+    with patch.object(overload_handler, "TeslaAPI", api_cls), patch.object(
+        overload_handler.threading, "Thread"
+    ) as thread_cls:
+        started, _ = overload_handler.trigger_overload(_overload_config())
+
+    assert started is False
+    assert overload_handler.is_session_active() is False
+    thread_cls.assert_not_called()
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_refusal_does_not_block_other_vehicles() -> None:
+    """The next car is still throttled when the first one refuses."""
+    app_config = _overload_config()
+    app_config._vehicles.append(_make_vehicle(id="vehicle-2"))
+    api_cls, apis = _refusing_api("vehicle-1")
+
+    with patch.object(overload_handler, "TeslaAPI", api_cls), patch.object(
+        overload_handler.threading, "Thread"
+    ):
+        started, _ = overload_handler.trigger_overload(app_config)
+
+    assert started is True
+    apis["vehicle-2"].set_charge_amp_limit.assert_called_once_with(10)
+
+
+@pytest.mark.parametrize("strategy", ["_apply_proportional", "_apply_priority"])
+def test_strategies_survive_a_refusal(strategy: str) -> None:
+    """A refused reduction is not counted, and the other car still gets one."""
+    api_cls, apis = _refusing_api("vehicle-1")
+    cars = [_make_vehicle(), _make_vehicle(id="vehicle-2")]
+    charging = [(v, api_cls(v), _charging_data(20)) for v in cars]
+
+    assert getattr(overload_handler, strategy)(charging, 40.0, 30.0) is True
+    apis["vehicle-2"].set_charge_amp_limit.assert_called_once()
+    assert getattr(overload_handler, strategy)(charging[:1], 40.0, 30.0) is False
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_session_ends_cleanly_when_every_command_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persistent refusals stop the session after the no-change limit."""
+    api_cls, apis = _refusing_api("vehicle-1")
+    monkeypatch.setattr(overload_handler, "TeslaAPI", api_cls)
+    monkeypatch.setattr(overload_handler.time, "sleep", lambda _secs: None)
+    monkeypatch.setattr(overload_handler, "_save_event", lambda *_args: None)
+    monkeypatch.setattr(overload_handler, "_get_consumption", lambda _em, _cfg: 40.0)
+    monkeypatch.setattr(
+        overload_handler, "_run_stabilisation_phase", lambda _em, _cfg: None
+    )
+    monkeypatch.setattr(
+        overload_handler._em_controller,
+        "create_energy_monitor_controller",
+        lambda *_args: MagicMock(),
+    )
+
+    overload_handler.handle_overload(_overload_config(), {"vehicle-1": 20.0})
+
+    refused = apis["vehicle-1"].set_charge_amp_limit.call_count
+    assert refused == overload_handler.constants.MAX_QUERIES
+    assert overload_handler.is_session_active() is False

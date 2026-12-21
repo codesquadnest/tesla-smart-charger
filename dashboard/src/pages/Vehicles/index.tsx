@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { SignInForm } from '@/components/auth/SignInForm'
+import { useCommandAuth } from '@/hooks/useCommandAuth'
+import { useStatus } from '@/hooks/useStatus'
 import { useVehicles, useAddVehicle, useUpdateVehicle, useRemoveVehicle } from '@/hooks/useVehicles'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -9,9 +12,14 @@ import { Plus, Trash2, Edit2, X, Save, Car } from 'lucide-react'
 import { toNum } from '@/lib/utils'
 import type { Vehicle } from '@/lib/types'
 
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/
+
 export default function VehiclesPage() {
   const { data: vehicles = [], isLoading, error } = useVehicles()
   const removeVehicle = useRemoveVehicle()
+  const { data: status } = useStatus()
+  const signedIn = useCommandAuth()
+  const locked = Boolean(status?.authEnabled) && !signedIn
   const [editing, setEditing] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
 
@@ -32,7 +40,7 @@ export default function VehiclesPage() {
             Manage your Tesla vehicles and charger settings.
           </p>
         </div>
-        <Button onClick={() => setShowAdd(true)} variant="primary">
+        <Button onClick={() => setShowAdd(true)} variant="primary" disabled={locked}>
           <Plus size={16} />
           Add vehicle
         </Button>
@@ -40,6 +48,17 @@ export default function VehiclesPage() {
 
       {error && (
         <Alert type="error">{(error as Error).message}</Alert>
+      )}
+
+      {removeVehicle.error && (
+        <Alert type="error">{(removeVehicle.error as Error).message}</Alert>
+      )}
+
+      {locked && (
+        <SignInForm
+          title="Sign in to change vehicles"
+          text="Adding, editing and removing vehicles require your Basic Auth credentials."
+        />
       )}
 
       {showAdd && (
@@ -50,7 +69,7 @@ export default function VehiclesPage() {
         <Card className="text-center py-16">
           <Car size={40} className="mx-auto text-slate-300 mb-4" />
           <p className="text-slate-500">No vehicles configured yet.</p>
-          <Button onClick={() => setShowAdd(true)} className="mt-4">
+          <Button onClick={() => setShowAdd(true)} className="mt-4" disabled={locked}>
             Add your first vehicle
           </Button>
         </Card>
@@ -67,6 +86,7 @@ export default function VehiclesPage() {
               <VehicleRow
                 key={v.id}
                 vehicle={v}
+                locked={locked}
                 onEdit={() => setEditing(v.id)}
                 onRemove={() => removeVehicle.mutate(v.id)}
               />
@@ -80,10 +100,12 @@ export default function VehiclesPage() {
 
 function VehicleRow({
   vehicle: v,
+  locked,
   onEdit,
   onRemove,
 }: {
   vehicle: Vehicle
+  locked: boolean
   onEdit: () => void
   onRemove: () => void
 }) {
@@ -109,12 +131,12 @@ function VehicleRow({
         </p>
       </div>
       <div className="flex items-center gap-2 shrink-0">
-        <Button variant="ghost" size="sm" onClick={onEdit}>
+        <Button variant="ghost" size="sm" aria-label="Edit vehicle" disabled={locked} onClick={onEdit}>
           <Edit2 size={14} />
         </Button>
         {confirmDelete ? (
           <>
-            <Button variant="danger" size="sm" onClick={onRemove}>
+            <Button variant="danger" size="sm" disabled={locked} onClick={onRemove}>
               Confirm
             </Button>
             <Button variant="secondary" size="sm" onClick={() => setConfirmDelete(false)}>
@@ -122,7 +144,13 @@ function VehicleRow({
             </Button>
           </>
         ) : (
-          <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(true)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Remove vehicle"
+            disabled={locked}
+            onClick={() => setConfirmDelete(true)}
+          >
             <Trash2 size={14} className="text-red-500" />
           </Button>
         )}
@@ -139,6 +167,9 @@ function EditVehicleForm({
   onClose: () => void
 }) {
   const update = useUpdateVehicle(vehicle.id)
+  const [vin, setVin] = useState(vehicle.vin)
+  const vinChanged = vin !== vehicle.vin
+  const vinValid = !vinChanged || VIN_PATTERN.test(vin)
   const [form, setForm] = useState({
     name: vehicle.name,
     chargerMaxAmps: vehicle.chargerMaxAmps,
@@ -148,7 +179,7 @@ function EditVehicleForm({
   })
 
   const save = async () => {
-    await update.mutateAsync(form)
+    await update.mutateAsync(vinChanged ? { ...form, vin } : form)
     onClose()
   }
 
@@ -165,6 +196,14 @@ function EditVehicleForm({
           label="Name"
           value={form.name}
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+        />
+        <Input
+          label="VIN"
+          value={vin}
+          maxLength={17}
+          onChange={(e) => setVin(e.target.value.trim().toUpperCase())}
+          hint="Required for vehicle controls."
+          error={vinValid ? undefined : 'A VIN has 17 letters and digits, without I, O or Q.'}
         />
         <Input
           label="Priority"
@@ -201,7 +240,7 @@ function EditVehicleForm({
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
-        <Button onClick={save} loading={update.isPending}>
+        <Button onClick={save} loading={update.isPending} disabled={!vinValid}>
           <Save size={14} />
           Save changes
         </Button>

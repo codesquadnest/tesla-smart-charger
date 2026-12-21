@@ -13,12 +13,15 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+import requests
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tesla_smart_charger import security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
+from tesla_smart_charger.cron import em_cron
 from tesla_smart_charger.handlers import overload_handler
+from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.routes import command_routes, vehicle_routes
 from tesla_smart_charger.tesla_api import TeslaAPI
 
@@ -80,7 +83,7 @@ def _client_with_vehicle(
 ) -> tuple[TestClient, str]:
     app, _ = _make_app(tmp_path, auth_enabled=auth_enabled)
     client = TestClient(app)
-    vid = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD).json()["id"]
+    vid = client.post("/api/v1/vehicles", json=VEHICLE_PAYLOAD, auth=CREDS).json()["id"]
     return client, vid
 
 
@@ -446,7 +449,7 @@ CONTROLS = [
 
 @pytest.mark.usefixtures("_idle_session")
 @pytest.mark.parametrize(("path", "body", "command", "payload"), CONTROLS)
-def test_control_sends_command_and_invalidates_cache(  # noqa: PLR0913, PLR0917
+def test_control_sends_command(  # noqa: PLR0913, PLR0917
     tmp_path: Path,
     sent: list[tuple[str, dict]],
     path: str,
@@ -454,7 +457,7 @@ def test_control_sends_command_and_invalidates_cache(  # noqa: PLR0913, PLR0917
     command: str,
     payload: dict,
 ) -> None:
-    """Each control sends its command by VIN and drops the cached telemetry."""
+    """Controls go out by VIN and only drop telemetry that shows the change."""
     client, vid = _client_with_vehicle(tmp_path)
     vehicle = next(v for v in command_routes._app_config.vehicles if v.id == vid)
     telemetry_cache._cache[vid] = (0.0, telemetry_cache.base_status(vehicle))
@@ -466,7 +469,8 @@ def test_control_sends_command_and_invalidates_cache(  # noqa: PLR0913, PLR0917
     url, sent_payload = sent[0]
     assert url.endswith(f"/api/1/vehicles/{VEHICLE_PAYLOAD['vin']}/command/{command}")
     assert sent_payload == payload
-    assert telemetry_cache.age(vid) is None
+    dropped = telemetry_cache.age(vid) is None
+    assert dropped is path.startswith(("charge-", "climate/"))
 
 
 @pytest.mark.parametrize(("path", "body", "command", "payload"), CONTROLS)
@@ -491,9 +495,9 @@ def test_controls_need_a_vin(tmp_path: Path, sent: list[tuple[str, dict]]) -> No
     """The proxy rejects numeric ids, so a missing VIN fails before sending."""
     app, _ = _make_app(tmp_path)
     client = TestClient(app)
-    vid = client.post("/api/v1/vehicles", json={**VEHICLE_PAYLOAD, "vin": ""}).json()[
-        "id"
-    ]
+    vid = client.post(
+        "/api/v1/vehicles", json={**VEHICLE_PAYLOAD, "vin": ""}, auth=CREDS
+    ).json()["id"]
 
     r = client.post(f"/api/v1/vehicles/{vid}/doors/lock", auth=CREDS)
 
@@ -529,7 +533,7 @@ def test_charge_amps_respects_configured_range(
     app, _ = _make_app(tmp_path)
     client = TestClient(app)
     payload = {**VEHICLE_PAYLOAD, "chargerMinAmps": 6.5, "chargerMaxAmps": 15.9}
-    vid = client.post("/api/v1/vehicles", json=payload).json()["id"]
+    vid = client.post("/api/v1/vehicles", json=payload, auth=CREDS).json()["id"]
 
     r = client.post(
         f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": amps}, auth=CREDS
@@ -554,3 +558,102 @@ def test_charge_amps_refused_during_overload_session(
     assert r.status_code == 409
     assert "overload session" in r.json()["detail"]
     assert sent == []
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_charge_amps_refused_for_a_disabled_vehicle(
+    tmp_path: Path, sent: list[tuple[str, dict]]
+) -> None:
+    """Overload handling skips disabled vehicles, so their amps stay put."""
+    app, _ = _make_app(tmp_path)
+    client = TestClient(app)
+    vid = client.post(
+        "/api/v1/vehicles", json={**VEHICLE_PAYLOAD, "enabled": False}, auth=CREDS
+    ).json()["id"]
+
+    r = client.post(
+        f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": 16}, auth=CREDS
+    )
+
+    assert r.status_code == 409
+    assert "disabled" in r.json()["detail"]
+    assert sent == []
+
+
+@pytest.mark.usefixtures("_idle_session", "sent")
+@pytest.mark.parametrize(
+    ("running", "reading", "expected"),
+    [(True, 12.0, True), (False, 12.0, False), (True, None, False)],
+)
+def test_charge_amps_reports_overload_protection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    running: bool,  # noqa: FBT001
+    reading: float | None,
+    expected: bool,  # noqa: FBT001
+) -> None:
+    """Callers learn when nothing would lower the value they set."""
+    client, vid = _client_with_vehicle(tmp_path)
+    command_routes.init(command_routes._app_config, lambda: running)
+    monkeypatch.setattr(em_cron, "LAST_CONSUMPTION_AMPS", reading)
+
+    r = client.post(
+        f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": 16}, auth=CREDS
+    )
+
+    assert r.json()["overloadProtection"] is expected
+
+
+@pytest.mark.usefixtures("_idle_session", "sent")
+def test_charge_amps_reports_being_lowered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A value overridden by a new session is not reported as set."""
+    client, vid = _client_with_vehicle(tmp_path)
+    monkeypatch.setattr(overload_handler, "set_manual_amps", lambda _v, _a: False)
+
+    r = client.post(
+        f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": 16}, auth=CREDS
+    )
+
+    assert r.status_code == 409
+    assert "lowering them again" in r.json()["detail"]
+
+
+def test_tesla_401_is_not_reported_as_a_dashboard_401(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expired Tesla token must not look like wrong dashboard credentials."""
+
+    def _expired(*_args: object, **_kwargs: object) -> None:
+        response = requests.Response()
+        response.status_code = 401
+        msg = "401"
+        raise requests.HTTPError(msg, response=response)
+
+    client, vid = _client_with_vehicle(tmp_path)
+    monkeypatch.setattr("tesla_smart_charger.tesla_api.requests.post", _expired)
+
+    r = client.post(f"/api/v1/vehicles/{vid}/doors/lock", auth=CREDS)
+
+    assert r.status_code == 502
+
+
+def test_overload_amps_refusal_is_raised_without_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retrying a refusal would delay throttling the other vehicles."""
+    posts: list[str] = []
+
+    def _refuse(url: str, **_kwargs: object) -> _FakeResponse:
+        posts.append(url)
+        return _FakeResponse({"response": {"result": False, "reason": "not_charging"}})
+
+    monkeypatch.setattr("tesla_smart_charger.tesla_api.requests.post", _refuse)
+
+    with pytest.raises(HTTPException) as exc_info:
+        TeslaAPI(VehicleConfig(vin=VEHICLE_PAYLOAD["vin"])).set_charge_amp_limit(6)
+
+    assert exc_info.value.status_code == 409
+    assert "not_charging" in exc_info.value.detail
+    assert len(posts) == 1

@@ -107,6 +107,9 @@ export default function DashboardPage() {
                   dataUpdatedAt={dataUpdatedAt}
                   canCommand={canCommand}
                   overloadActive={status.overloadActive}
+                  overloadProtected={
+                    status.monitorActive && status.currentConsumptionAmps != null
+                  }
                 />
               ))}
             </div>

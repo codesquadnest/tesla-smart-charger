@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 interface Props {
   vehicle: VehicleStatus
   overloadActive: boolean
+  overloadProtected: boolean
 }
 
 interface Action {
@@ -88,7 +89,7 @@ function controlGroups(v: VehicleStatus): Group[] {
   ]
 }
 
-export function VehicleControls({ vehicle: v, overloadActive }: Props) {
+export function VehicleControls({ vehicle: v, overloadActive, overloadProtected }: Props) {
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState<Action | null>(null)
   const control = useVehicleControl(v.id)
@@ -121,7 +122,7 @@ export function VehicleControls({ vehicle: v, overloadActive }: Props) {
 
       {open && !v.vin && (
         <Alert type="warning" className="mt-3">
-          Add this vehicle's VIN on the Vehicles page to use these controls.
+          This vehicle has no VIN. Edit it on the Vehicles page to add one and use these controls.
         </Alert>
       )}
 
@@ -133,7 +134,11 @@ export function VehicleControls({ vehicle: v, overloadActive }: Props) {
             </p>
           )}
 
-          <ChargeAmpsForm vehicle={v} overloadActive={overloadActive} />
+          <ChargeAmpsForm
+            vehicle={v}
+            overloadActive={overloadActive}
+            overloadProtected={overloadProtected}
+          />
 
           {confirming?.confirm ? (
             <Alert type="warning" title={confirming.confirm.title}>
@@ -188,12 +193,13 @@ export function VehicleControls({ vehicle: v, overloadActive }: Props) {
   )
 }
 
-function ChargeAmpsForm({ vehicle: v, overloadActive }: Props) {
+function ChargeAmpsForm({ vehicle: v, overloadActive, overloadProtected }: Props) {
   const min = Math.ceil(v.chargerMinAmps)
   const max = Math.floor(v.chargerMaxAmps)
   const [draft, setDraft] = useState<number | null>(null)
   const amps = draft ?? v.chargeCurrentRequest ?? NaN
   const setChargeAmps = useSetChargeAmps(v.id)
+  const locked = overloadActive || !v.enabled
   const valid = Number.isInteger(amps) && amps >= min && amps <= max
 
   return (
@@ -207,22 +213,36 @@ function ChargeAmpsForm({ vehicle: v, overloadActive }: Props) {
           max={max}
           step={1}
           value={Number.isNaN(amps) ? '' : amps}
-          disabled={overloadActive}
+          disabled={locked}
           onChange={(e) => setDraft(e.target.valueAsNumber)}
         />
         <Button
           loading={setChargeAmps.isPending}
-          disabled={!valid || overloadActive}
-          onClick={() => setChargeAmps.mutate(amps, { onSuccess: () => setDraft(null) })}
+          disabled={!valid || locked}
+          onClick={() =>
+            setChargeAmps.mutate(amps, {
+              onSuccess: () => setDraft((current) => (current === amps ? null : current)),
+            })
+          }
         >
           Set
         </Button>
       </div>
       <p className="text-xs text-slate-500">
-        {overloadActive
-          ? 'Locked while overload protection is controlling the charging amps.'
-          : `Between ${min} and ${max} A. Overload protection can still lower it.`}
+        {!v.enabled
+          ? 'This vehicle is disabled, so overload protection does not cover it. Enable it to set the amps.'
+          : overloadActive
+            ? 'Locked while overload protection is controlling the charging amps.'
+            : overloadProtected
+              ? `Between ${min} and ${max} A. Overload protection can lower it, down to ${min} A.`
+              : `Between ${min} and ${max} A.`}
       </p>
+      {v.enabled && !overloadProtected && (
+        <Alert type="warning">
+          The energy monitor is off or has no reading, so nothing will lower these amps if your
+          home goes over its limit.
+        </Alert>
+      )}
       {setChargeAmps.error && (
         <Alert type="error">{(setChargeAmps.error as Error).message}</Alert>
       )}

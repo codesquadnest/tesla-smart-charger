@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from 'react'
+import { useId, useState, type CSSProperties } from 'react'
 import type { VehicleStatus } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import {
@@ -35,6 +35,8 @@ function clampPercent(value: number): number {
 export function ChargingVisual({ vehicle: v }: Props) {
   const clipId = useId()
   const state = chargingVisualState(v)
+  const [announced, setAnnounced] = useState(state)
+  if (state !== 'pending' && announced !== state) setAnnounced(state)
   const hasData = !['disabled', 'pending', 'asleep'].includes(state)
   const level = hasData && v.batteryLevel != null ? clampPercent(v.batteryLevel) : null
   const limit = hasData && v.chargeLimitSoc != null ? clampPercent(v.chargeLimitSoc) : null
@@ -148,6 +150,9 @@ export function ChargingVisual({ vehicle: v }: Props) {
           </g>
         )}
       </svg>
+      <p role="status" className="sr-only">
+        {v.name || 'Tesla Vehicle'}: {TITLES[announced]}
+      </p>
       <p className="flex justify-between gap-2 text-xs" aria-hidden="true">
         <span className="font-medium text-slate-700">{TITLES[state]}</span>
         {charging && v.minutesToFullCharge != null && v.minutesToFullCharge > 0 && (

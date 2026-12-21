@@ -1,10 +1,14 @@
 """
-Password hashing and the HTTP Basic Auth guard for vehicle command endpoints.
+Password hashing and the HTTP Basic Auth guards.
 
 Commands with physical-world effects (waking a car, changing its charge limit)
 are gated behind ``require_auth``.  The guard **fails closed**: when Basic Auth
 has not been configured the commands are refused outright rather than left open,
 so an unprotected deployment cannot be driven by anyone who can reach the port.
+
+Changing the credentials themselves, or a vehicle's configuration, could be used
+to get around that, so those endpoints use ``require_auth_if_configured``: open
+for first-time setup, guarded as soon as Basic Auth is configured.
 """
 
 import secrets
@@ -97,3 +101,34 @@ def require_auth(
         )
 
     return credentials.username
+
+
+def require_auth_if_configured(
+    credentials: Annotated[HTTPBasicCredentials | None, Depends(_basic)],
+) -> None:
+    """
+    FastAPI dependency for endpoints that must work before auth is set up.
+
+    Leaves them open until Basic Auth is configured, then behaves like
+    ``require_auth``.
+    """
+    if auth_configured():
+        require_auth(credentials)
+
+
+def validate_credentials(username: str, password: str) -> None:
+    """
+    Reject credentials that could never be used to sign in again.
+
+    FastAPI decodes Basic Auth headers as ASCII and splits them at the first
+    colon, and bcrypt accepts at most 72 bytes.
+    """
+    if not (username.isascii() and password.isascii()):
+        msg = "Username and password may only contain ASCII characters."
+        raise ValueError(msg)
+    if ":" in username:
+        msg = "Username must not contain a colon."
+        raise ValueError(msg)
+    if len(password) > 72:
+        msg = "Password must be at most 72 characters."
+        raise ValueError(msg)
