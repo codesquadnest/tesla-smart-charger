@@ -541,8 +541,8 @@ def handle_overload(
 
         # Instantiate energy monitor
         try:
-            em_ctrl = _em_controller.create_energy_monitor_controller(
-                cfg.energyMonitorType, cfg.energyMonitorIp, cfg.energyMonitorChannels
+            em_ctrl = _em_controller.LiveEnergyMonitorController(
+                lambda: app_config.system
             )
         except ValueError:
             tsc_logger.exception(

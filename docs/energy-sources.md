@@ -30,8 +30,8 @@ or battery circuit, that sum is wrong and **so is overload protection**.
 In **Settings → Energy Monitor**, untick every channel that is not on the grid
 supply. The app reads the meter before saving and refuses channels it does not
 have. If the meter cannot be reached, only the default channels 1 and 2 are
-accepted. The change applies from the next poll; an overload session already
-running keeps the meter and channels it started with. A three-phase supply on a Shelly
+accepted. The change applies from the next reading, including in an overload
+session that is already running. A three-phase supply on a Shelly
 3EM needs all three ticked; the total is still converted to amps with one
 voltage, as before.
 
@@ -91,6 +91,7 @@ monitor is running (`-m`, always on in Docker).
 |---|---|---|
 | `pending` | Not read yet | — |
 | `ok` | Last poll worked, under 45 s old | Value, animated |
+| `degraded` | Main meter only: a channel is flagged as faulty | Value with a warning that it may read low, no animation |
 | `stale` | Last poll failed, or 45–120 s old | Last value with its age, no animation |
 | `unavailable` | Older than 120 s, or never read successfully | — with the reason |
 | `not_configured` | Source is off | Left out of the diagram |

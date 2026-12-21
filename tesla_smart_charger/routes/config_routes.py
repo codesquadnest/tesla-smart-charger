@@ -110,6 +110,8 @@ def update_config(body: SystemConfigUpdate) -> JSONResponse:
     }
     if not updates:
         raise HTTPException(status_code=400, detail="No fields provided to update.")
+    if "energyMonitorIp" in updates:
+        updates["energyMonitorIp"] = updates["energyMonitorIp"].strip()
     previous = _app_config.system
     current = previous.model_dump()
     for field in energy_config.SOURCE_FIELDS:

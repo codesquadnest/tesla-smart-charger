@@ -113,17 +113,9 @@ def _check_power_consumption(
         _toggle_overload(overload=False)
 
 
-def _meter_key(cfg: SystemConfig) -> tuple:
-    return (
-        cfg.energyMonitorType,
-        cfg.energyMonitorIp,
-        tuple(cfg.energyMonitorChannels),
-    )
-
-
 def _build_meter(cfg: SystemConfig) -> _Meter:
     """Pair a controller with the config snapshot it was built from."""
-    return _Meter(_meter_key(cfg), _get_em_controller(cfg))
+    return _Meter(_em_controller.meter_key(cfg), _get_em_controller(cfg))
 
 
 def _poll(meter: _Meter, app_config: AppConfig) -> _Meter:
@@ -135,7 +127,7 @@ def _poll(meter: _Meter, app_config: AppConfig) -> _Meter:
     """
     global LAST_CONSUMPTION_AMPS, LAST_ERROR, LAST_READING
     cfg = app_config.system
-    if _meter_key(cfg) != meter.key or meter.controller is None:
+    if _em_controller.meter_key(cfg) != meter.key or meter.controller is None:
         meter = _build_meter(cfg)
         LAST_CONSUMPTION_AMPS = LAST_READING = LAST_ERROR = None
         tsc_logger.info("Main meter configuration changed — controller rebuilt.")

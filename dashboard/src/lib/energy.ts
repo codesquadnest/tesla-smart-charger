@@ -36,7 +36,7 @@ function ageReading(reading: PowerReading, extraSecs: number): PowerReading {
   if (ageSecs > UNAVAILABLE_AFTER_SECS) {
     return { state: 'unavailable', watts: null, ageSecs, error: reading.error ?? 'no_recent_reading' }
   }
-  const state = reading.state === 'ok' && ageSecs > STALE_AFTER_SECS ? 'stale' : reading.state
+  const state = ageSecs > STALE_AFTER_SECS ? 'stale' : reading.state
   return { ...reading, state, ageSecs }
 }
 

@@ -70,7 +70,7 @@ export interface VehicleStatus {
   refreshing: boolean
 }
 
-export type PowerState = 'not_configured' | 'pending' | 'ok' | 'stale' | 'unavailable'
+export type PowerState = 'not_configured' | 'pending' | 'ok' | 'degraded' | 'stale' | 'unavailable'
 
 export interface PowerReading {
   state: PowerState

@@ -42,6 +42,7 @@ function describe(reading: PowerReading, positive: string, negative: string): st
   if (reading.state === 'pending') return 'Waiting for the first reading'
   if (reading.state === 'not_configured') return 'Not configured'
   if (reading.watts == null) return describePowerError(reading.error)
+  if (reading.state === 'degraded') return `${describePowerError(reading.error)}, may read low`
   if (reading.state === 'stale') {
     const age = `Last read ${formatAge(reading.ageSecs)}`
     return reading.error ? `${describePowerError(reading.error)}. ${age}` : age

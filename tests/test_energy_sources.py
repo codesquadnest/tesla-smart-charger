@@ -159,10 +159,11 @@ def test_invalid_channel_is_flagged_but_still_counts(
         em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
     trigger.assert_called_once()
     body = client.get("/api/v1/status").json()
-    assert body["energy"]["grid"]["state"] == "unavailable"
-    assert body["energy"]["grid"]["error"] == "channel_invalid"
+    grid = body["energy"]["grid"]
+    assert (grid["state"], grid["watts"]) == ("degraded", 9200)
+    assert grid["error"] == "channel_invalid"
     assert body["energy"]["home"]["state"] == "unavailable"
-    assert body["currentConsumptionAmps"] is None
+    assert body["currentConsumptionAmps"] == 40
 
 
 def test_missing_channel_is_loud_and_never_zero(
@@ -240,29 +241,33 @@ def test_cron_forgets_the_old_meter_when_unconfigured(app_cfg: AppConfig) -> Non
     assert em_cron.LAST_READING[0] == 3
 
 
-def test_overload_session_keeps_its_meter_when_config_changes(
-    app_cfg: AppConfig,
-) -> None:
-    """A mid-session save cannot apply new channels to the session's meter."""
-    vehicle = VehicleConfig(id="a", chargerMinAmps=6, chargerMaxAmps=16)
-    app_cfg.add_vehicle(vehicle)
-    app_cfg.update_system({"energyMonitorChannels": [0]})
+def _run_session(
+    app_cfg: AppConfig, devices: dict[str, dict], updates: dict, start_amps: int
+) -> tuple[list[int], list[str]]:
+    """Run a session, applying *updates* after two reads; return commands and URLs."""
+    app_cfg.add_vehicle(VehicleConfig(id="a", chargerMinAmps=6, chargerMaxAmps=16))
+    charge = {"charging_state": "Charging", "charger_actual_current": start_amps}
     api = MagicMock()
-    api.get_vehicle_data.return_value = {
-        "state": "online",
-        "charge_state": {"charging_state": "Charging", "charger_actual_current": 16},
-    }
-    readings = []
+    api.get_vehicle_data.return_value = {"state": "online", "charge_state": charge}
+    commands: list[int] = []
+    urls: list[str] = []
+    sleeps = []
+
+    def _set_amps(amps: int) -> None:
+        commands.append(amps)
+        charge["charger_actual_current"] = amps
 
     def _sleep(_secs: float) -> None:
-        app_cfg.update_system(
-            {"energyMonitorIp": OTHER_IP, "energyMonitorChannels": [2]}
-        )
+        sleeps.append(1)
+        if len(sleeps) == 3:
+            app_cfg.update_system(updates)
+        assert len(sleeps) < 60
 
     def _get(url: str, **_kwargs: object) -> MagicMock:
-        readings.append(url)
-        return _response(_emeters(2300, 9200))
+        urls.append(url)
+        return _response(devices[url.split("/")[2]])
 
+    api.set_charge_amp_limit.side_effect = _set_amps
     with (
         patch.object(overload_handler, "TeslaAPI", return_value=api),
         patch.object(overload_handler.time, "sleep", side_effect=_sleep),
@@ -270,8 +275,35 @@ def test_overload_session_keeps_its_meter_when_config_changes(
         patch(MAIN_GET, side_effect=_get),
     ):
         overload_handler.handle_overload(app_cfg, {"a": 16})
-    assert len(readings) == 6
-    assert all(MAIN_IP in url for url in readings)
+    return commands, urls
+
+
+def test_overload_session_follows_corrected_channels(app_cfg: AppConfig) -> None:
+    """Correcting channels mid-session must cut the car, not ramp it up."""
+    app_cfg.update_system({"energyMonitorChannels": [0]})
+    commands, _ = _run_session(
+        app_cfg,
+        {MAIN_IP: _emeters(2300, 4600, 4600)},
+        {"energyMonitorChannels": [0, 1, 2]},
+        start_amps=8,
+    )
+    assert commands == [6]
+
+
+def test_overload_session_switches_address_and_channels_together(
+    app_cfg: AppConfig,
+) -> None:
+    """The session never reads new channels from the previous meter."""
+    app_cfg.update_system({"energyMonitorChannels": [0]})
+    commands, urls = _run_session(
+        app_cfg,
+        {MAIN_IP: _emeters(2300, 0), OTHER_IP: _emeters(0, 0, 9200)},
+        {"energyMonitorIp": OTHER_IP, "energyMonitorChannels": [2]},
+        start_amps=8,
+    )
+    assert commands == [6]
+    assert [MAIN_IP in url for url in urls[:3]] == [True, True, False]
+    assert not any(MAIN_IP in url for url in urls[2:])
 
 
 # ─── Config loading ───────────────────────────────────────────────────────────
@@ -421,6 +453,17 @@ def test_config_with_unreachable_meter(client: TestClient) -> None:
         assert r.status_code == 400
         r = client.post("/api/v1/config", json={"energyMonitorIp": OTHER_IP})
         assert r.status_code == 200
+
+
+def test_main_meter_address_is_trimmed(client: TestClient, app_cfg: AppConfig) -> None:
+    """Pasted whitespace is removed; a port is refused."""
+    with patch(MAIN_GET, return_value=_response(_emeters(1, 2))) as get:
+        r = client.post("/api/v1/config", json={"energyMonitorIp": f" {OTHER_IP}\n"})
+        assert r.status_code == 200
+        assert app_cfg.system.energyMonitorIp == OTHER_IP
+        assert get.call_args.args[0] == f"http://{OTHER_IP}/status/"
+        r = client.post("/api/v1/config", json={"energyMonitorIp": f"{MAIN_IP}:80"})
+        assert r.status_code == 400
 
 
 def test_unchanged_main_meter_is_not_probed(client: TestClient) -> None:

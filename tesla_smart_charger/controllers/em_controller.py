@@ -10,8 +10,10 @@ to be used.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from tesla_smart_charger import constants
+from tesla_smart_charger.models import SystemConfig
 
 
 class MeterReadError(ValueError):
@@ -61,3 +63,47 @@ def create_energy_monitor_controller(
 
     msg = f"Invalid implementation type: {implementation_type}"
     raise ValueError(msg)
+
+
+def meter_key(cfg: SystemConfig) -> tuple[str, str, tuple[int, ...]]:
+    """Return the settings that identify the main meter and its channels."""
+    return (
+        cfg.energyMonitorType,
+        cfg.energyMonitorIp,
+        tuple(cfg.energyMonitorChannels),
+    )
+
+
+class LiveEnergyMonitorController(EnergyMonitorController):
+    """
+    Main meter that follows configuration changes between reads.
+
+    The address and channels always come from one config snapshot, so new
+    channels are never applied to the previous device.
+    """
+
+    def __init__(self, get_config: Callable[[], SystemConfig]) -> None:
+        """Build the first controller; raises ValueError for an invalid type."""
+        self._get_config = get_config
+        self._build(get_config())
+
+    def _build(self, cfg: SystemConfig) -> None:
+        self._controller = create_energy_monitor_controller(
+            cfg.energyMonitorType, cfg.energyMonitorIp, cfg.energyMonitorChannels
+        )
+        self._key = meter_key(cfg)
+
+    def get_state(self) -> str:
+        """Return the current state of the controller."""
+        return self._controller.get_state()
+
+    def set_state(self, state: str) -> None:
+        """Set the current state of the controller."""
+        self._controller.set_state(state)
+
+    def get_consumption(self) -> float:
+        """Return the consumption read from the currently configured meter."""
+        cfg = self._get_config()
+        if meter_key(cfg) != self._key:
+            self._build(cfg)
+        return self._controller.get_consumption()

@@ -135,9 +135,12 @@ def snapshot(
         grid = PowerReading(state="unavailable", error="monitor_inactive")
     else:
         watts, read_at = grid_reading or (None, None)
-        if grid_error == "channel_invalid":
-            watts = None
-        grid = _reading(watts, read_at, grid_error)
+        faulty_channel = grid_error == "channel_invalid"
+        grid = _reading(watts, read_at, None if faulty_channel else grid_error)
+        if faulty_channel:
+            grid.error = grid_error
+            if grid.state == "ok":
+                grid.state = "degraded"
     solar = _source_reading(cfg, "solarSource", monitor_active=monitor_active)
     battery = _source_reading(cfg, "batterySource", monitor_active=monitor_active)
     if grid.state == "not_configured":

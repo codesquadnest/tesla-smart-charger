@@ -40,6 +40,8 @@ export default function DashboardPage() {
   const secsSinceUpdate = Math.max(0, (now - dataUpdatedAt) / 1000)
   const grid = status.energy && ageEnergy(status.energy, secsSinceUpdate).grid
   const consumption = grid && grid.watts == null ? null : status.currentConsumptionAmps
+  const gridNote =
+    grid?.state === 'stale' ? ' · not updating' : grid?.state === 'degraded' ? ' · may read low' : ''
   const hasSources =
     status.energy != null &&
     [status.energy.solar, status.energy.battery].some((r) => r.state !== 'not_configured')
@@ -71,7 +73,7 @@ export default function DashboardPage() {
               ? `${consumption.toFixed(1)} A`
               : '—'
           }
-          sub={`Max: ${status.homeMaxAmps} A${grid?.state === 'stale' ? ' · not updating' : ''}`}
+          sub={`Max: ${status.homeMaxAmps} A${gridNote}`}
           icon={<Activity size={18} />}
           accent={
             consumption != null && consumption > status.homeMaxAmps
