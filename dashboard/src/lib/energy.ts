@@ -1,7 +1,9 @@
-import type { PowerReading, VehicleStatus } from './types'
+import type { EnergyStatus, PowerReading, VehicleStatus } from './types'
 
 export const IDLE_WATTS = 10
 const MAX_TELEMETRY_AGE_SECS = 120
+export const STALE_AFTER_SECS = 45
+const UNAVAILABLE_AFTER_SECS = 120
 const FULL_SPEED_WATTS = 11000
 export const DOT_SPACING = 14
 
@@ -24,9 +26,27 @@ export function describePowerError(code: string | null): string {
 }
 
 export function formatWatts(watts: number): string {
-  const abs = Math.abs(watts)
-  if (abs >= 1000) return `${(watts / 1000).toFixed(1)} kW`
+  if (Math.abs(Math.round(watts)) >= 1000) return `${(watts / 1000).toFixed(1)} kW`
   return `${Math.round(watts) || 0} W`
+}
+
+function ageReading(reading: PowerReading, extraSecs: number): PowerReading {
+  if (reading.watts == null || reading.ageSecs == null) return reading
+  const ageSecs = reading.ageSecs + extraSecs
+  if (ageSecs > UNAVAILABLE_AFTER_SECS) {
+    return { state: 'unavailable', watts: null, ageSecs, error: reading.error ?? 'no_recent_reading' }
+  }
+  const state = reading.state === 'ok' && ageSecs > STALE_AFTER_SECS ? 'stale' : reading.state
+  return { ...reading, state, ageSecs }
+}
+
+export function ageEnergy(energy: EnergyStatus, extraSecs: number): EnergyStatus {
+  return {
+    grid: ageReading(energy.grid, extraSecs),
+    solar: ageReading(energy.solar, extraSecs),
+    battery: ageReading(energy.battery, extraSecs),
+    home: ageReading(energy.home, extraSecs),
+  }
 }
 
 export function flowDurationSecs(watts: number): number {
@@ -43,26 +63,34 @@ export function flowDirection(reading: PowerReading): -1 | 0 | 1 {
 export interface CarEstimate {
   reading: PowerReading
   charging: number
+  supercharging: number
   reporting: number
   total: number
 }
 
-export function estimateCarPower(vehicles: VehicleStatus[], voltage: number): CarEstimate {
+export function estimateCarPower(
+  vehicles: VehicleStatus[],
+  voltage: number,
+  extraSecs: number
+): CarEstimate {
   const enabled = vehicles.filter((v) => v.enabled)
   const reporting = enabled.filter((v) => v.online && v.telemetryAgeSecs != null)
-  const charging = reporting.filter((v) => v.chargingState === 'Charging')
-  const measured = charging.filter((v) => v.chargerActualCurrent != null)
-  const counts = { charging: charging.length, reporting: reporting.length, total: enabled.length }
+  const supercharging = reporting.filter((v) => v.chargingState === 'Supercharging').length
+  const onAc = reporting.filter((v) => v.chargingState === 'Charging')
+  const measured = onAc.filter((v) => v.chargerActualCurrent != null)
+  const counts = { charging: onAc.length + supercharging, supercharging, reporting: reporting.length, total: enabled.length }
 
   if (enabled.length === 0) {
     return { ...counts, reading: { state: 'not_configured', watts: null, ageSecs: null, error: null } }
   }
-  if (reporting.length === 0 || measured.length < charging.length) {
+  const nothingMeasured = supercharging > 0 && onAc.length === 0
+  if (reporting.length === 0 || measured.length < onAc.length || nothingMeasured) {
     return { ...counts, reading: { state: 'unavailable', watts: null, ageSecs: null, error: null } }
   }
-  const ageSecs = Math.max(...reporting.map((v) => v.telemetryAgeSecs ?? 0))
+  const ageSecs = Math.max(...reporting.map((v) => v.telemetryAgeSecs ?? 0)) + extraSecs
   const watts = measured.reduce((sum, v) => sum + (v.chargerActualCurrent ?? 0) * voltage, 0)
-  const state = ageSecs > MAX_TELEMETRY_AGE_SECS ? 'stale' : 'ok'
+  const outdated = extraSecs > STALE_AFTER_SECS || ageSecs > MAX_TELEMETRY_AGE_SECS
+  const state = outdated ? 'stale' : 'ok'
   return { ...counts, reading: { state, watts, ageSecs, error: null } }
 }
 

@@ -103,6 +103,7 @@ export interface SystemStatus {
   region: string
   voltage: number
   energy: EnergyStatus | null
+  configWarnings?: string[]
   vehicles: VehicleStatus[]
 }
 

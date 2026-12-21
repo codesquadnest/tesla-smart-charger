@@ -120,16 +120,14 @@ function SourceFields({ id, title, signHint, source, defaultIp, onChange }: Sour
     setTesting(true)
     setResult(null)
     try {
-      const { ok, readings = [], error } = await configApi.testEnergyMonitor(source.ip, source.type)
+      const { readings = [] } = await configApi.testEnergyMonitor(source.ip, source.type)
       setResult(
-        ok
-          ? readings
-              .map((w, i) => `Channel ${i + 1}: ${w == null ? 'no valid reading' : formatWatts(w)}`)
-              .join(' · ') || 'Connected, but the device reports no channels.'
-          : describePowerError(error ?? null)
+        readings
+          .map((w, i) => `Channel ${i + 1}: ${w == null ? 'no valid reading' : formatWatts(w)}`)
+          .join(' · ')
       )
     } catch (e: unknown) {
-      setResult(e instanceof Error ? e.message : 'Could not read the meter.')
+      setResult(describePowerError(e instanceof Error ? e.message : null))
     } finally {
       setTesting(false)
     }

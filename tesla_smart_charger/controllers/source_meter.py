@@ -16,6 +16,7 @@ from tesla_smart_charger.models import EnergySourceConfig, EnergySourceType
 
 _TIMEOUT_SECS = 5
 _RPC_NOT_FOUND = -105
+_HARMLESS_EM_ERRORS = {"phase_sequence"}
 _PHASES = ("a", "b", "c")
 
 
@@ -62,7 +63,8 @@ def _get_json(ip: str, path: str) -> dict[str, Any]:
     return data
 
 
-def _number(value: object) -> float | None:
+def to_watts(value: object) -> float | None:
+    """Return *value* as finite watts, or None when it is not a usable number."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return float(value) if math.isfinite(value) else None
@@ -71,10 +73,11 @@ def _number(value: object) -> float | None:
 def gen1_readings(data: dict[str, Any]) -> list[float | None]:
     """Return each Gen1 channel's watts, None where the meter reports a fault."""
     emeters = data.get("emeters")
-    if not isinstance(emeters, list):
-        return []
+    if not isinstance(emeters, list) or not emeters:
+        code = "bad_response"
+        raise MeterError(code)
     return [
-        _number(e.get("power"))
+        to_watts(e.get("power"))
         if isinstance(e, dict) and e.get("is_valid", True)
         else None
         for e in emeters
@@ -83,16 +86,28 @@ def gen1_readings(data: dict[str, Any]) -> list[float | None]:
 
 def _em1_reading(ip: str, channel: int) -> float | None:
     data = _get_json(ip, f"/rpc/EM1.GetStatus?id={channel}")
-    if "power_meter_failure" in (data.get("errors") or []):
+    if data.get("errors"):
         return None
-    return _number(data.get("act_power"))
+    if "act_power" not in data:
+        code = "bad_response"
+        raise MeterError(code)
+    return to_watts(data.get("act_power"))
 
 
 def _em_readings(ip: str) -> list[float | None]:
     data = _get_json(ip, "/rpc/EM.GetStatus?id=0")
-    if "power_meter_failure" in (data.get("errors") or []):
+    errors = data.get("errors") or []
+    if not isinstance(errors, list) or set(map(str, errors)) - _HARMLESS_EM_ERRORS:
         return [None] * len(_PHASES)
-    return [_number(data.get(f"{phase}_act_power")) for phase in _PHASES]
+    if not any(f"{phase}_act_power" in data for phase in _PHASES):
+        code = "bad_response"
+        raise MeterError(code)
+    return [
+        None
+        if data.get(f"{phase}_errors")
+        else to_watts(data.get(f"{phase}_act_power"))
+        for phase in _PHASES
+    ]
 
 
 def probe(meter_type: EnergySourceType, ip: str) -> list[float | None]:

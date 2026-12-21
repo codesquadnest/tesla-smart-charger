@@ -36,6 +36,7 @@ class AppConfig:
         self._legacy_file = Path("config.json")
         self._system: SystemConfig | None = None
         self._vehicles: list[VehicleConfig] = []
+        self._rejected: dict[str, Any] = {}
 
     # ─── Properties ───────────────────────────────────────────────────────────
 
@@ -51,6 +52,11 @@ class AppConfig:
     def vehicles(self) -> list[VehicleConfig]:
         """Return the loaded list of vehicle configurations."""
         return self._vehicles
+
+    @property
+    def warnings(self) -> list[str]:
+        """Return a message for each system.json field that had to be ignored."""
+        return [energy_config.LOAD_WARNINGS[field] for field in self._rejected]
 
     @property
     def is_configured(self) -> bool:
@@ -76,7 +82,7 @@ class AppConfig:
             # Handle nested auth dict
             if "auth" in data and isinstance(data["auth"], dict):
                 data["auth"] = AuthConfig(**data["auth"])
-            energy_config.sanitise_loaded(data)
+            self._rejected = energy_config.sanitise_loaded(data)
             self._system = SystemConfig(**data)
         except FileNotFoundError:
             tsc_logger.info("system.json not found — using defaults.")
@@ -164,10 +170,15 @@ class AppConfig:
     # ─── Save ─────────────────────────────────────────────────────────────────
 
     def save_system(self) -> None:
-        """Persist system configuration to system.json."""
+        """
+        Persist system configuration to system.json.
+
+        Rejected fields keep their original value until they are set again, so
+        an unrelated save cannot turn a fallback into the configured value.
+        """
         self._config_dir.mkdir(parents=True, exist_ok=True)
         with self._system_file.open("w") as f:
-            json.dump(self._system.model_dump(), f, indent=2)
+            json.dump({**self._system.model_dump(), **self._rejected}, f, indent=2)
 
     def save_vehicles(self) -> None:
         """Persist vehicle list to vehicles.json."""
@@ -230,6 +241,8 @@ class AppConfig:
             current["auth"].update(updates.pop("auth"))
         current.update(updates)
         self._system = SystemConfig(**current)
+        for field in updates:
+            self._rejected.pop(field, None)
         self.save_system()
         return self._system
 

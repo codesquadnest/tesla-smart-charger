@@ -114,11 +114,13 @@ function EnergyMonitorSection({ config }: { config: SystemConfig }) {
   })
   const [saved, setSaved] = useState(false)
 
-  const save = async () => {
-    await update.mutateAsync(form)
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
-  }
+  const save = () =>
+    update.mutate(form, {
+      onSuccess: () => {
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+      },
+    })
 
   const emTypes = [{ value: 'shelly_em', label: 'Shelly EM' }]
 

@@ -7,6 +7,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Zap, Thermometer, Activity, BatteryCharging } from 'lucide-react'
 import { VehicleCard } from './VehicleCard'
 import { CommandAccess } from './CommandAccess'
+import { ageEnergy } from '@/lib/energy'
+import { EnergyAlerts } from './EnergyAlerts'
 import { EnergyFlowCard } from './EnergyFlowCard'
 
 export default function DashboardPage() {
@@ -35,6 +37,9 @@ export default function DashboardPage() {
 
   if (!status) return null
 
+  const secsSinceUpdate = Math.max(0, (now - dataUpdatedAt) / 1000)
+  const grid = status.energy && ageEnergy(status.energy, secsSinceUpdate).grid
+  const consumption = grid && grid.watts == null ? null : status.currentConsumptionAmps
   const hasSources =
     status.energy != null &&
     [status.energy.solar, status.energy.battery].some((r) => r.state !== 'not_configured')
@@ -48,6 +53,8 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      <EnergyAlerts status={status} secsSinceUpdate={secsSinceUpdate} />
+
       {/* Overload banner */}
       {status.overloadActive && (
         <Alert type="warning" title="Overload session active">
@@ -60,15 +67,14 @@ export default function DashboardPage() {
         <StatCard
           label={hasSources ? 'Grid draw' : 'Home consumption'}
           value={
-            status.currentConsumptionAmps != null
-              ? `${status.currentConsumptionAmps.toFixed(1)} A`
+            consumption != null
+              ? `${consumption.toFixed(1)} A`
               : '—'
           }
-          sub={`Max: ${status.homeMaxAmps} A`}
+          sub={`Max: ${status.homeMaxAmps} A${grid?.state === 'stale' ? ' · not updating' : ''}`}
           icon={<Activity size={18} />}
           accent={
-            status.currentConsumptionAmps != null &&
-            status.currentConsumptionAmps > status.homeMaxAmps
+            consumption != null && consumption > status.homeMaxAmps
               ? 'red'
               : 'default'
           }
@@ -98,6 +104,7 @@ export default function DashboardPage() {
           energy={status.energy}
           vehicles={status.vehicles}
           voltage={status.voltage}
+          secsSinceUpdate={secsSinceUpdate}
         />
       )}
 

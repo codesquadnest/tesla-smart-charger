@@ -2,6 +2,7 @@ import { BatteryMedium, Car, House, Sun, UtilityPole, type LucideIcon } from 'lu
 import { Card } from '@/components/ui/Card'
 import {
   DOT_SPACING,
+  ageEnergy,
   carExceedsHome,
   describePowerError,
   estimateCarPower,
@@ -17,6 +18,7 @@ interface Props {
   energy: EnergyStatus
   vehicles: VehicleStatus[]
   voltage: number
+  secsSinceUpdate: number
 }
 
 interface FlowNode {
@@ -40,7 +42,10 @@ function describe(reading: PowerReading, positive: string, negative: string): st
   if (reading.state === 'pending') return 'Waiting for the first reading'
   if (reading.state === 'not_configured') return 'Not configured'
   if (reading.watts == null) return describePowerError(reading.error)
-  if (reading.state === 'stale') return `Last read ${formatAge(reading.ageSecs)}`
+  if (reading.state === 'stale') {
+    const age = `Last read ${formatAge(reading.ageSecs)}`
+    return reading.error ? `${describePowerError(reading.error)}. ${age}` : age
+  }
   if (Math.abs(reading.watts) < 10) return 'Idle'
   return reading.watts > 0 ? positive : negative
 }
@@ -48,10 +53,14 @@ function describe(reading: PowerReading, positive: string, negative: string): st
 function describeCar(car: CarEstimate, exceedsHome: boolean): string {
   if (car.reading.state === 'not_configured') return 'No vehicle enabled'
   if (car.reporting === 0) return 'No live vehicle data'
+  if (car.supercharging > 0 && car.supercharging === car.charging) {
+    return 'Supercharging, away from home'
+  }
   if (car.reading.watts == null) return 'Charging, current unknown'
   if (car.reading.state === 'stale') return `Last read ${formatAge(car.reading.ageSecs)}`
   if (exceedsHome) return 'More than the home is using — may be charging elsewhere'
   const partial = car.reporting < car.total ? ` (${car.reporting} of ${car.total} reporting)` : ''
+  if (car.supercharging > 0) return `Charging${partial}. Leaves out ${car.supercharging} Supercharging`
   return `${car.charging > 0 ? 'Charging' : 'Not charging'}${partial}`
 }
 
@@ -61,8 +70,9 @@ function amount(reading: PowerReading, estimate = false): string {
   return estimate && reading.watts > 0 ? `~${value}` : value
 }
 
-export function EnergyFlowCard({ energy, vehicles, voltage }: Props) {
-  const car = estimateCarPower(vehicles, voltage)
+export function EnergyFlowCard({ energy: lastEnergy, vehicles, voltage, secsSinceUpdate }: Props) {
+  const energy = ageEnergy(lastEnergy, secsSinceUpdate)
+  const car = estimateCarPower(vehicles, voltage, secsSinceUpdate)
   const exceedsHome = carExceedsHome(car.reading, energy.home)
   const showSolar = energy.solar.state !== 'not_configured'
   const showBattery = energy.battery.state !== 'not_configured'
@@ -126,8 +136,7 @@ export function EnergyFlowCard({ energy, vehicles, voltage }: Props) {
     },
   ]
 
-  const homeDescription =
-    energy.home.watts == null ? describePowerError(energy.home.error) : 'Total use, including the car'
+  const homeDescription = describe(energy.home, 'Total use, including the car', '')
 
   const top = showSolar ? 0 : 112
   const bottom = showBattery ? 328 : 214

@@ -174,4 +174,5 @@ class SystemStatus(BaseModel):
     region: str
     voltage: float
     energy: EnergyStatus | None = None
+    configWarnings: list[str] = Field(default_factory=list)
     vehicles: list[VehicleStatus] = Field(default_factory=list)

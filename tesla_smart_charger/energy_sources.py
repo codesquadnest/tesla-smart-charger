@@ -74,6 +74,9 @@ def poll(cfg: SystemConfig) -> None:
             )
             if previous.error != exc.code:
                 tsc_logger.warning("%s could not be read: %s", field, exc.code)
+        except Exception:
+            tsc_logger.exception("Unexpected error reading %s", field)
+            sample = _Sample(source=source, error="bad_response")
         with _lock:
             _samples[field] = sample
 
@@ -88,7 +91,7 @@ def _reading(
         return PowerReading(
             state="unavailable", ageSecs=age, error=error or "no_recent_reading"
         )
-    state = "stale" if age > STALE_AFTER_SECS else "ok"
+    state = "stale" if error or age > STALE_AFTER_SECS else "ok"
     return PowerReading(state=state, watts=watts, ageSecs=age, error=error)
 
 
@@ -121,6 +124,7 @@ def _home_reading(readings: list[PowerReading]) -> PowerReading:
 def snapshot(
     cfg: SystemConfig,
     grid_reading: tuple[float, float] | None,
+    grid_error: str | None = None,
     *,
     monitor_active: bool,
 ) -> EnergyStatus:
@@ -131,7 +135,9 @@ def snapshot(
         grid = PowerReading(state="unavailable", error="monitor_inactive")
     else:
         watts, read_at = grid_reading or (None, None)
-        grid = _reading(watts, read_at, None)
+        if grid_error == "channel_invalid":
+            watts = None
+        grid = _reading(watts, read_at, grid_error)
     solar = _source_reading(cfg, "solarSource", monitor_active=monitor_active)
     battery = _source_reading(cfg, "batterySource", monitor_active=monitor_active)
     if grid.state == "not_configured":

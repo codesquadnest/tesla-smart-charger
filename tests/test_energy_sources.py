@@ -24,6 +24,7 @@ from tesla_smart_charger.models import (
     EnergySourceConfig,
     EnergySourceType,
     SystemConfig,
+    VehicleConfig,
 )
 from tesla_smart_charger.routes import config_routes, status_routes
 
@@ -43,6 +44,11 @@ BLOCKED_IPS = [
     "::ffff:127.0.0.1",
     "localhost",
     "192.168.1.5/admin",
+    "fe80::1%eth0",
+    "fd00::1%eth0",
+    "fd00::1%@127.0.0.1:8080#",
+    "fd00::1%]@127.0.0.1:8080#",
+    "fd00::1%25]@127.0.0.1:8080#",
     "192.168.1.5:8080",
     "",
 ]
@@ -53,6 +59,7 @@ def _clean_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     energy_sources.reset()
     monkeypatch.setattr(em_cron, "LAST_READING", None)
     monkeypatch.setattr(em_cron, "LAST_CONSUMPTION_AMPS", None)
+    monkeypatch.setattr(em_cron, "LAST_ERROR", None)
     monkeypatch.setattr(em_cron, "OVERLOAD", False)
     yield
     energy_sources.reset()
@@ -97,41 +104,174 @@ def _emeters(*watts: float) -> dict:
 # ─── Main meter channels ──────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def trigger() -> Iterator[MagicMock]:
+    """Replace the overload trigger so no session is ever started."""
+    with patch.object(
+        overload_handler, "trigger_overload", return_value=(True, "x")
+    ) as mock:
+        yield mock
+
+
+def _channels(ctrl_payload: object, channels: list[int] | None = None) -> float:
+    ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP, channels)
+    with patch(MAIN_GET, return_value=_response(ctrl_payload)):
+        return ctrl.get_consumption()
+
+
 def test_main_meter_sums_first_two_channels_by_default() -> None:
     """Existing installs keep summing channels 1 and 2, even on a 3EM."""
-    ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP)
-    with patch(MAIN_GET, return_value=_response(_emeters(1000, 500, 7))):
-        assert ctrl.get_consumption() == 1500
+    assert _channels(_emeters(1000, 500, 7)) == 1500
+    assert _channels(_emeters(1000, 500, 7), [0, 2]) == 1007
 
 
-def test_main_meter_missing_default_channel_still_raises_index_error() -> None:
-    """A one-channel reply fails exactly as it did before channels existed."""
-    ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP)
-    with (
-        patch(MAIN_GET, return_value=_response(_emeters(1000))),
-        pytest.raises(IndexError),
-    ):
-        ctrl.get_consumption()
-
-
-def test_cron_applies_channel_change_without_restart(app_cfg: AppConfig) -> None:
-    """Moving channel 2 to solar must stop it counting on the very next poll."""
-    ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP)
-    with patch(MAIN_GET, return_value=_response(_emeters(2300, 4600))):
-        em_cron._check_power_consumption(ctrl, app_cfg)
-        assert pytest.approx(30.0) == em_cron.LAST_CONSUMPTION_AMPS
-        app_cfg.update_system({"energyMonitorChannels": [0]})
-        em_cron._check_power_consumption(ctrl, app_cfg)
-        assert pytest.approx(10.0) == em_cron.LAST_CONSUMPTION_AMPS
-    assert em_cron.LAST_READING[0] == 2300
-
-
-def test_overload_session_uses_assigned_channels(app_cfg: AppConfig) -> None:
-    """The overload handler's own controller honours the assignment too."""
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        ({}, "bad_response"),
+        ([], "bad_response"),
+        ({"emeters": []}, "bad_response"),
+        ({"emeters": None}, "bad_response"),
+        ({"emeters": ["x"]}, "bad_response"),
+        ({"emeters": [{"is_valid": True}]}, "bad_response"),
+        ({"emeters": [{"power": None}]}, "bad_response"),
+    ],
+)
+def test_malformed_main_meter_reply_is_a_failed_read(
+    app_cfg: AppConfig, trigger: MagicMock, payload: object, code: str
+) -> None:
+    """A reply without usable power is reported as a failure, never as 0 W."""
     app_cfg.update_system({"energyMonitorChannels": [0]})
-    ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP)
-    with patch(MAIN_GET, return_value=_response(_emeters(2300, 4600))):
-        assert overload_handler._get_consumption(ctrl, app_cfg) == pytest.approx(10.0)
+    with patch(MAIN_GET, return_value=_response(payload)):
+        em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
+    assert em_cron.LAST_READING is None
+    assert code == em_cron.LAST_ERROR
+    trigger.assert_not_called()
+
+
+def test_invalid_channel_is_flagged_but_still_counts(
+    app_cfg: AppConfig, client: TestClient, trigger: MagicMock
+) -> None:
+    """A faulty channel must not hide an overload seen on the healthy one."""
+    payload = _emeters(9200, 0)
+    payload["emeters"][1]["is_valid"] = False
+    with patch(MAIN_GET, return_value=_response(payload)):
+        em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
+    trigger.assert_called_once()
+    body = client.get("/api/v1/status").json()
+    assert body["energy"]["grid"]["state"] == "unavailable"
+    assert body["energy"]["grid"]["error"] == "channel_invalid"
+    assert body["energy"]["home"]["state"] == "unavailable"
+    assert body["currentConsumptionAmps"] is None
+
+
+def test_missing_channel_is_loud_and_never_zero(
+    app_cfg: AppConfig,
+    client: TestClient,
+    trigger: MagicMock,
+) -> None:
+    """A selected channel the device lacks surfaces in the log and the status."""
+    app_cfg.update_system({"energyMonitorChannels": [0, 1, 2]})
+    with (
+        patch(MAIN_GET, return_value=_response(_emeters(9000, 100))),
+        patch.object(em_cron.tsc_logger, "exception") as log,
+    ):
+        em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
+    log.assert_called_once()
+    trigger.assert_not_called()
+    body = client.get("/api/v1/status").json()
+    assert body["currentConsumptionAmps"] is None
+    assert body["energy"]["grid"] == {
+        "state": "unavailable",
+        "watts": None,
+        "ageSecs": None,
+        "error": "channel_missing",
+    }
+
+
+def test_failed_poll_after_a_good_one_is_not_ok(
+    app_cfg: AppConfig, client: TestClient
+) -> None:
+    """The last good value is shown as stale as soon as a poll fails."""
+    meter = em_cron._build_meter(app_cfg.system)
+    with patch(MAIN_GET, return_value=_response(_emeters(100, 200))):
+        em_cron._poll(meter, app_cfg)
+    assert client.get("/api/v1/status").json()["energy"]["grid"]["state"] == "ok"
+    with patch(MAIN_GET, side_effect=requests.ConnectionError):
+        em_cron._poll(meter, app_cfg)
+    grid = client.get("/api/v1/status").json()["energy"]["grid"]
+    assert (grid["state"], grid["error"]) == ("stale", "unreachable")
+
+
+def test_cron_switches_address_and_channels_together(app_cfg: AppConfig) -> None:
+    """New channels are only ever read from the meter they were chosen for."""
+    devices = {MAIN_IP: _emeters(2300, 4600), OTHER_IP: _emeters(460, 1, 230)}
+    seen = []
+
+    def _get(url: str, **_kwargs: object) -> MagicMock:
+        seen.append(url)
+        return _response(devices[url.split("/")[2]])
+
+    with patch(MAIN_GET, side_effect=_get):
+        meter = em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
+        assert em_cron.LAST_READING[0] == 6900
+        app_cfg.update_system(
+            {"energyMonitorIp": OTHER_IP, "energyMonitorChannels": [0, 2]}
+        )
+        meter = em_cron._poll(meter, app_cfg)
+        assert em_cron.LAST_READING[0] == 690
+        app_cfg.update_system({"energyMonitorChannels": [0]})
+        em_cron._poll(meter, app_cfg)
+        assert em_cron.LAST_READING[0] == 460
+    assert [MAIN_IP in url for url in seen] == [True, False, False]
+
+
+def test_cron_forgets_the_old_meter_when_unconfigured(app_cfg: AppConfig) -> None:
+    """Clearing the address reports a problem instead of the last value."""
+    meter = em_cron._build_meter(app_cfg.system)
+    with patch(MAIN_GET, return_value=_response(_emeters(1, 2))):
+        meter = em_cron._poll(meter, app_cfg)
+        app_cfg.update_system({"energyMonitorIp": ""})
+        meter = em_cron._poll(meter, app_cfg)
+        assert em_cron.LAST_READING is None
+        assert em_cron.LAST_ERROR == "misconfigured"
+        app_cfg.update_system({"energyMonitorIp": MAIN_IP})
+        em_cron._poll(meter, app_cfg)
+    assert em_cron.LAST_READING[0] == 3
+
+
+def test_overload_session_keeps_its_meter_when_config_changes(
+    app_cfg: AppConfig,
+) -> None:
+    """A mid-session save cannot apply new channels to the session's meter."""
+    vehicle = VehicleConfig(id="a", chargerMinAmps=6, chargerMaxAmps=16)
+    app_cfg.add_vehicle(vehicle)
+    app_cfg.update_system({"energyMonitorChannels": [0]})
+    api = MagicMock()
+    api.get_vehicle_data.return_value = {
+        "state": "online",
+        "charge_state": {"charging_state": "Charging", "charger_actual_current": 16},
+    }
+    readings = []
+
+    def _sleep(_secs: float) -> None:
+        app_cfg.update_system(
+            {"energyMonitorIp": OTHER_IP, "energyMonitorChannels": [2]}
+        )
+
+    def _get(url: str, **_kwargs: object) -> MagicMock:
+        readings.append(url)
+        return _response(_emeters(2300, 9200))
+
+    with (
+        patch.object(overload_handler, "TeslaAPI", return_value=api),
+        patch.object(overload_handler.time, "sleep", side_effect=_sleep),
+        patch.object(overload_handler, "_save_event"),
+        patch(MAIN_GET, side_effect=_get),
+    ):
+        overload_handler.handle_overload(app_cfg, {"a": 16})
+    assert len(readings) == 6
+    assert all(MAIN_IP in url for url in readings)
 
 
 # ─── Config loading ───────────────────────────────────────────────────────────
@@ -192,7 +332,7 @@ def test_probe_rejects_unsafe_ip(client: TestClient, ip: str) -> None:
     """No request leaves the server for a rejected address, whatever the type."""
     with (
         patch(METER_GET) as meter_get,
-        patch("tesla_smart_charger.routes.config_routes.requests.get") as main_get,
+        patch(MAIN_GET) as main_get,
     ):
         for meter_type in ("shelly_em", "shelly_gen2_em1", "shelly_gen2_em"):
             r = client.post(
@@ -218,7 +358,8 @@ def test_config_rejects_overlap_with_main_meter(client: TestClient) -> None:
     assert r.status_code == 400
     assert "already used by the main meter" in r.json()["detail"]
 
-    r = client.post("/api/v1/config", json={**body, "energyMonitorChannels": [0]})
+    with patch(MAIN_GET, return_value=_response(_emeters(1, 2))):
+        r = client.post("/api/v1/config", json={**body, "energyMonitorChannels": [0]})
     assert r.status_code == 200
 
     r = client.post("/api/v1/config", json={"energyMonitorChannels": [0, 1]})
@@ -255,6 +396,119 @@ def test_unrelated_config_update_ignores_a_bad_source(
     """A hand-edited bad source must not block changing the home limit."""
     app_cfg.update_system({"solarSource": _source(ip="127.0.0.1")})
     assert client.post("/api/v1/config", json={"homeMaxAmps": 20}).status_code == 200
+
+
+@pytest.mark.parametrize("extra", [{}, {"energyMonitorIp": OTHER_IP}])
+def test_config_rejects_channels_the_meter_lacks(
+    client: TestClient, app_cfg: AppConfig, extra: dict
+) -> None:
+    """Saving a channel that would break overload protection is refused."""
+    with patch(MAIN_GET, return_value=_response(_emeters(1, 2))) as get:
+        r = client.post(
+            "/api/v1/config", json={"energyMonitorChannels": [0, 1, 2], **extra}
+        )
+    assert r.status_code == 400
+    assert "every selected channel" in r.json()["detail"]
+    assert app_cfg.system.energyMonitorChannels == [0, 1]
+    assert app_cfg.system.energyMonitorIp == MAIN_IP
+    assert extra.get("energyMonitorIp", MAIN_IP) in get.call_args.args[0]
+
+
+def test_config_with_unreachable_meter(client: TestClient) -> None:
+    """Unverifiable channels are refused; the defaults still allow setup."""
+    with patch(MAIN_GET, side_effect=requests.ConnectionError):
+        r = client.post("/api/v1/config", json={"energyMonitorChannels": [0]})
+        assert r.status_code == 400
+        r = client.post("/api/v1/config", json={"energyMonitorIp": OTHER_IP})
+        assert r.status_code == 200
+
+
+def test_unchanged_main_meter_is_not_probed(client: TestClient) -> None:
+    """Saving the same values makes no request."""
+    body = {"energyMonitorIp": MAIN_IP, "energyMonitorChannels": [0, 1]}
+    with patch(MAIN_GET) as get:
+        assert client.post("/api/v1/config", json=body).status_code == 200
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "169.254.169.254",
+        "fd00::1%@127.0.0.1:8080#",
+        "10.0.0.1:80",
+        "meter/x",
+        "evil@10.0.0.1",
+        "localhost",
+    ],
+)
+def test_config_rejects_unsafe_new_main_meter(client: TestClient, host: str) -> None:
+    """A changed main meter address is checked before anything is sent to it."""
+    with (
+        patch(MAIN_GET) as get,
+        patch(
+            "tesla_smart_charger.energy_config.socket.getaddrinfo",
+            return_value=[(0, 0, 0, "", ("127.0.0.1", 0))],
+        ),
+    ):
+        r = client.post("/api/v1/config", json={"energyMonitorIp": host})
+    assert r.status_code == 400
+    get.assert_not_called()
+
+
+def test_config_accepts_lan_hostname_for_main_meter(client: TestClient) -> None:
+    """Hostnames keep working, including mDNS names with link-local IPv6."""
+    addresses = [("192.168.1.30", 0), ("fe80::1%en0", 0)]
+    with (
+        patch(MAIN_GET, return_value=_response(_emeters(1, 2))),
+        patch(
+            "tesla_smart_charger.energy_config.socket.getaddrinfo",
+            return_value=[(0, 0, 0, "", a) for a in addresses],
+        ),
+    ):
+        r = client.post("/api/v1/config", json={"energyMonitorIp": "shelly.local"})
+    assert r.status_code == 200
+
+
+def test_partial_source_update_keeps_other_fields(client: TestClient) -> None:
+    """Changing one field of a source leaves the rest as saved."""
+    solar = _source(channels=[1], type="shelly_gen2_em1")
+    assert client.post("/api/v1/config", json={"solarSource": solar}).is_success
+    r = client.post("/api/v1/config", json={"solarSource": {"invert": True}})
+    assert r.json()["solarSource"] == {**solar, "invert": True}
+
+
+def test_bad_saved_source_does_not_block_main_meter(
+    client: TestClient, app_cfg: AppConfig
+) -> None:
+    """A source broken by hand only blocks saving that source."""
+    app_cfg.update_system({"solarSource": _source(ip="shelly.local")})
+    with patch(MAIN_GET, return_value=_response(_emeters(1, 2))):
+        r = client.post("/api/v1/config", json={"energyMonitorIp": OTHER_IP})
+    assert r.status_code == 200
+    r = client.post("/api/v1/config", json={"solarSource": {"invert": True}})
+    assert r.status_code == 400
+
+
+def test_rejected_channels_warn_until_chosen_again(
+    client: TestClient, app_cfg: AppConfig
+) -> None:
+    """The fallback to channels 1 and 2 stays visible across unrelated saves."""
+    app_cfg._system_file.write_text(
+        json.dumps({"energyMonitorIp": MAIN_IP, "energyMonitorChannels": [7]})
+    )
+    for _ in range(2):
+        app_cfg.load()
+        warnings = client.get("/api/v1/status").json()["configWarnings"]
+        assert len(warnings) == 1
+        assert "channels 1 and 2" in warnings[0]
+        client.post("/api/v1/config", json={"homeMaxAmps": 20})
+
+    client.post("/api/v1/config", json={"energyMonitorChannels": [0, 1]})
+    assert client.get("/api/v1/status").json()["configWarnings"] == []
+    app_cfg.load()
+    assert app_cfg.warnings == []
 
 
 # ─── Meter readers ────────────────────────────────────────────────────────────
@@ -296,8 +550,8 @@ def test_gen2_em_reading_sums_phases() -> None:
         ("shelly_em", {"emeters": [{"power": None}]}, 200, "invalid"),
         ("shelly_em", {"emeters": [{"power": True}]}, 200, "invalid"),
         ("shelly_em", {"emeters": [{"power": float("nan")}]}, 200, "invalid"),
-        ("shelly_em", {"emeters": []}, 200, "missing"),
-        ("shelly_em", {}, 200, "missing"),
+        ("shelly_em", {"emeters": []}, 200, "bad_response"),
+        ("shelly_em", {}, 200, "bad_response"),
         ("shelly_em", [], 200, "bad_response"),
         ("shelly_em", {}, 401, "auth_required"),
         ("shelly_em", {}, 302, "bad_response"),
@@ -307,6 +561,32 @@ def test_gen2_em_reading_sums_phases() -> None:
         ("shelly_gen2_em1", {"errors": ["power_meter_failure"]}, 200, "invalid"),
         ("shelly_gen2_em", {"errors": ["power_meter_failure"]}, 200, "invalid"),
         ("shelly_gen2_em", {"a_act_power": None}, 200, "invalid"),
+        ("shelly_gen2_em", {}, 200, "bad_response"),
+        ("shelly_gen2_em1", {}, 200, "bad_response"),
+        (
+            "shelly_gen2_em1",
+            {"act_power": 0, "errors": ["ct_type_not_set"]},
+            200,
+            "invalid",
+        ),
+        (
+            "shelly_gen2_em1",
+            {"act_power": 9, "errors": ["out_of_range:current"]},
+            200,
+            "invalid",
+        ),
+        (
+            "shelly_gen2_em",
+            {"a_act_power": 0, "errors": ["ct_type_not_set"]},
+            200,
+            "invalid",
+        ),
+        (
+            "shelly_gen2_em",
+            {"a_act_power": 9, "a_errors": ["out_of_range:active_power"]},
+            200,
+            "invalid",
+        ),
     ],
 )
 def test_reader_never_turns_a_fault_into_a_number(
@@ -320,6 +600,18 @@ def test_reader_never_turns_a_fault_into_a_number(
     ):
         source_meter.read_watts(source)
     assert code in err.value.code
+
+
+def test_em_errors_elsewhere_do_not_hide_a_good_phase() -> None:
+    """Another phase's fault, or the phase order, leaves this phase usable."""
+    payload = {
+        "a_act_power": 100,
+        "b_act_power": 5,
+        "b_errors": ["out_of_range:current"],
+        "errors": ["phase_sequence"],
+    }
+    with patch(METER_GET, return_value=_response(payload)):
+        assert source_meter.read_watts(_cfg(EnergySourceType.SHELLY_GEN2_EM)) == 100
 
 
 def test_reader_reports_unreachable_and_non_json() -> None:
@@ -355,12 +647,14 @@ def test_probe_returns_every_channel(client: TestClient) -> None:
         r = client.post("/api/v1/test-energy-monitor", json=body)
     assert (r.status_code, r.json()["error"]) == (400, "auth_required")
 
-    with patch(
-        "tesla_smart_charger.routes.config_routes.requests.get",
-        return_value=_response(_emeters(1, 2)),
+    for payload, status, expected in (
+        (_emeters(1, 2), 200, {"ok": True, "emeters": 2, "readings": [1.0, 2.0]}),
+        ({"meters": []}, 200, {"ok": False, "error": "bad_response"}),
+        ({}, 401, {"ok": False, "error": "auth_required"}),
     ):
-        r = client.post("/api/v1/test-energy-monitor", json={"ip": MAIN_IP})
-    assert r.json() == {"ok": True, "emeters": 2, "readings": [1.0, 2.0]}
+        with patch(MAIN_GET, return_value=_response(payload, status)):
+            r = client.post("/api/v1/test-energy-monitor", json={"ip": MAIN_IP})
+        assert r.json() == expected
 
 
 # ─── Polling and snapshot ─────────────────────────────────────────────────────
@@ -419,7 +713,8 @@ def test_reading_ages_through_stale_to_unavailable() -> None:
         energy_sources.poll(cfg)
     with patch(READ_WATTS, side_effect=source_meter.MeterError("unreachable")):
         energy_sources.poll(cfg)
-    assert _snapshot(cfg, 0)["solar"]["state"] == "ok"
+    solar = _snapshot(cfg, 0)["solar"]
+    assert (solar["state"], solar["watts"]) == ("stale", 700)
 
     now = time.monotonic()
     for offset, state, watts in ((60, "stale", 700), (200, "unavailable", None)):
@@ -440,6 +735,16 @@ def test_reconfigured_source_drops_old_reading() -> None:
         energy_sources.poll(cfg)
     changed = _system(solarSource=_source(invert=True))
     assert _snapshot(changed, 0)["solar"]["state"] == "pending"
+
+
+def test_unexpected_source_error_does_not_stop_the_other() -> None:
+    """Even an unforeseen exception is confined to its own source."""
+    cfg = _system(solarSource=_source(), batterySource=_source(channels=[1]))
+    with patch(READ_WATTS, side_effect=[RuntimeError, 300.0]):
+        energy_sources.poll(cfg)
+    energy = _snapshot(cfg, 0)
+    assert energy["solar"]["error"] == "bad_response"
+    assert energy["battery"]["watts"] == 300
 
 
 def test_hand_edited_unsafe_source_is_never_polled() -> None:
@@ -465,6 +770,7 @@ def test_status_exposes_energy(client: TestClient) -> None:
     """GET /status carries the snapshot built from the main meter's last poll."""
     assert client.get("/api/v1/status").json()["energy"]["grid"]["state"] == "pending"
     em_cron.LAST_READING = (460.0, time.monotonic())
+    em_cron.LAST_CONSUMPTION_AMPS = 2.0
     energy = client.get("/api/v1/status").json()["energy"]
     assert energy["grid"]["watts"] == 460
     assert energy["home"]["watts"] == 460
@@ -490,8 +796,7 @@ def test_hung_source_does_not_delay_the_main_meter(app_cfg: AppConfig) -> None:
         thread.start()
         try:
             assert entered.wait(5)
-            ctrl = create_energy_monitor_controller("shelly_em", MAIN_IP)
-            em_cron._check_power_consumption(ctrl, app_cfg)
+            em_cron._poll(em_cron._build_meter(app_cfg.system), app_cfg)
             assert em_cron.LAST_READING[0] == 300
         finally:
             stop.set()
