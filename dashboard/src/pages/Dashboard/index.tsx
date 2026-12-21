@@ -106,6 +106,7 @@ export default function DashboardPage() {
                   now={now}
                   dataUpdatedAt={dataUpdatedAt}
                   canCommand={canCommand}
+                  overloadActive={status.overloadActive}
                 />
               ))}
             </div>

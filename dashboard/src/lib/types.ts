@@ -46,6 +46,10 @@ export interface VehicleStatus {
   chargerActualCurrent: number | null
   batteryLevel: number | null
   chargeLimitSoc: number | null
+  chargeCurrentRequest: number | null
+  minutesToFullCharge: number | null
+  chargePortOpen: boolean | null
+  climateOn: boolean | null
   // True while telemetry has never been fetched yet and a background
   // refresh is in flight on the backend.
   pending: boolean

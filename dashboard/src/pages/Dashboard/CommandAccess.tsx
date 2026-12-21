@@ -24,8 +24,8 @@ export function CommandAccess({ authEnabled, signedIn }: Props) {
   if (!authEnabled) {
     return (
       <Alert type="warning" title="Vehicle controls are disabled">
-        Wake, charge limit and refresh change your car's physical state, so they
-        require HTTP Basic Auth. It is not enabled, and the API refuses these
+        Charging, climate, lock and other controls change your car's physical
+        state, so they require HTTP Basic Auth. It is not enabled, and the API refuses these
         commands until it is. Turn it on under{' '}
         <Link to="/settings" className="underline font-medium">
           Settings → Security
@@ -82,7 +82,7 @@ function SignInForm() {
         Sign in to use vehicle controls
       </p>
       <p className="text-xs text-slate-500">
-        Wake, charge limit and refresh require your Basic Auth credentials.
+        Vehicle controls, including unlock, require your Basic Auth credentials.
         They are kept in this tab only and cleared when you close it.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">

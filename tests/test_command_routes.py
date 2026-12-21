@@ -9,6 +9,7 @@ Every command route sits behind `security.require_auth`, so tests either send
 `auth=CREDS` or assert the guard rejects them.
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from tesla_smart_charger import security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
+from tesla_smart_charger.handlers import overload_handler
 from tesla_smart_charger.routes import command_routes, vehicle_routes
 from tesla_smart_charger.tesla_api import TeslaAPI
 
@@ -402,3 +404,153 @@ def test_charge_commands_require_credentials(tmp_path: Path, path: str) -> None:
 
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"].startswith("Basic")
+
+
+# ─── Vehicle controls ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
+    """Capture outbound Tesla POSTs as (url, payload) and accept them all."""
+    captured: list[tuple[str, dict]] = []
+
+    def _fake_post(url: str, **kwargs: object) -> _FakeResponse:
+        captured.append((url, kwargs["json"]))
+        return _FakeResponse({"response": {"result": True, "reason": ""}})
+
+    monkeypatch.setattr("tesla_smart_charger.tesla_api.requests.post", _fake_post)
+    return captured
+
+
+@pytest.fixture
+def _idle_session() -> Iterator[None]:
+    """Leave the overload session flag cleared whatever the test does."""
+    overload_handler._set_session(active=False)
+    yield
+    overload_handler._set_session(active=False)
+
+
+CONTROLS = [
+    ("charge-amps", {"amps": 16}, "set_charging_amps", {"charging_amps": 16}),
+    ("charge-port/open", None, "charge_port_door_open", {}),
+    ("charge-port/close", None, "charge_port_door_close", {}),
+    ("climate/start", None, "auto_conditioning_start", {}),
+    ("climate/stop", None, "auto_conditioning_stop", {}),
+    ("doors/lock", None, "door_lock", {}),
+    ("doors/unlock", None, "door_unlock", {}),
+    ("flash-lights", None, "flash_lights", {}),
+    ("sentry-mode", {"on": True}, "set_sentry_mode", {"on": True}),
+    ("sentry-mode", {"on": False}, "set_sentry_mode", {"on": False}),
+]
+
+
+@pytest.mark.usefixtures("_idle_session")
+@pytest.mark.parametrize(("path", "body", "command", "payload"), CONTROLS)
+def test_control_sends_command_and_invalidates_cache(  # noqa: PLR0913, PLR0917
+    tmp_path: Path,
+    sent: list[tuple[str, dict]],
+    path: str,
+    body: dict | None,
+    command: str,
+    payload: dict,
+) -> None:
+    """Each control sends its command by VIN and drops the cached telemetry."""
+    client, vid = _client_with_vehicle(tmp_path)
+    vehicle = next(v for v in command_routes._app_config.vehicles if v.id == vid)
+    telemetry_cache._cache[vid] = (0.0, telemetry_cache.base_status(vehicle))
+
+    r = client.post(f"/api/v1/vehicles/{vid}/{path}", json=body, auth=CREDS)
+
+    assert r.status_code == 200
+    assert len(sent) == 1
+    url, sent_payload = sent[0]
+    assert url.endswith(f"/api/1/vehicles/{VEHICLE_PAYLOAD['vin']}/command/{command}")
+    assert sent_payload == payload
+    assert telemetry_cache.age(vid) is None
+
+
+@pytest.mark.parametrize(("path", "body", "command", "payload"), CONTROLS)
+def test_controls_require_credentials(  # noqa: PLR0913, PLR0917
+    tmp_path: Path,
+    sent: list[tuple[str, dict]],
+    path: str,
+    body: dict | None,
+    command: str,  # noqa: ARG001
+    payload: dict,  # noqa: ARG001
+) -> None:
+    """No control reaches the vehicle without credentials."""
+    client, vid = _client_with_vehicle(tmp_path)
+
+    r = client.post(f"/api/v1/vehicles/{vid}/{path}", json=body)
+
+    assert r.status_code == 401
+    assert sent == []
+
+
+def test_controls_need_a_vin(tmp_path: Path, sent: list[tuple[str, dict]]) -> None:
+    """The proxy rejects numeric ids, so a missing VIN fails before sending."""
+    app, _ = _make_app(tmp_path)
+    client = TestClient(app)
+    vid = client.post("/api/v1/vehicles", json={**VEHICLE_PAYLOAD, "vin": ""}).json()[
+        "id"
+    ]
+
+    r = client.post(f"/api/v1/vehicles/{vid}/doors/lock", auth=CREDS)
+
+    assert r.status_code == 400
+    assert sent == []
+
+
+@pytest.mark.usefixtures("_idle_session")
+@pytest.mark.parametrize("path", ["charge-amps", "doors/unlock"])
+def test_controls_surface_vehicle_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A refused command is a 409, not a success."""
+    _patch_tesla_post(
+        monkeypatch, {"response": {"result": False, "reason": "vehicle unavailable"}}
+    )
+    client, vid = _client_with_vehicle(tmp_path)
+
+    r = client.post(f"/api/v1/vehicles/{vid}/{path}", json={"amps": 16}, auth=CREDS)
+
+    assert r.status_code == 409
+    assert "vehicle unavailable" in r.json()["detail"]
+
+
+@pytest.mark.usefixtures("_idle_session")
+@pytest.mark.parametrize(
+    ("amps", "status"), [(5, 422), (6, 422), (7, 200), (15, 200), (16, 422), (-1, 422)]
+)
+def test_charge_amps_respects_configured_range(
+    tmp_path: Path, sent: list[tuple[str, dict]], amps: int, status: int
+) -> None:
+    """Fractional limits round inwards: 6.5-15.9 A allows 7 to 15 A."""
+    app, _ = _make_app(tmp_path)
+    client = TestClient(app)
+    payload = {**VEHICLE_PAYLOAD, "chargerMinAmps": 6.5, "chargerMaxAmps": 15.9}
+    vid = client.post("/api/v1/vehicles", json=payload).json()["id"]
+
+    r = client.post(
+        f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": amps}, auth=CREDS
+    )
+
+    assert r.status_code == status
+    assert len(sent) == (1 if status == 200 else 0)
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_charge_amps_refused_during_overload_session(
+    tmp_path: Path, sent: list[tuple[str, dict]]
+) -> None:
+    """An active session owns the amps, so nothing is sent to the vehicle."""
+    client, vid = _client_with_vehicle(tmp_path)
+    overload_handler._set_session(active=True)
+
+    r = client.post(
+        f"/api/v1/vehicles/{vid}/charge-amps", json={"amps": 32}, auth=CREDS
+    )
+
+    assert r.status_code == 409
+    assert "overload session" in r.json()["detail"]
+    assert sent == []

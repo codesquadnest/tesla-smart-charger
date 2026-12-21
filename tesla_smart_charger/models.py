@@ -94,6 +94,10 @@ class VehicleStatus(BaseModel):
     chargerActualCurrent: float | None = None
     batteryLevel: int | None = None
     chargeLimitSoc: int | None = None
+    chargeCurrentRequest: int | None = None
+    minutesToFullCharge: int | None = None
+    chargePortOpen: bool | None = None
+    climateOn: bool | None = None
     # True while telemetry has never been fetched yet and a background
     # refresh is in flight — lets clients distinguish "still fetching"
     # from "checked and it's offline".

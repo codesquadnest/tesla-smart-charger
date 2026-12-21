@@ -1,0 +1,56 @@
+.charging-visual {
+  --cv-accent: #94a3b8;
+  --cv-fill: #cbd5e1;
+}
+.charging-visual--charging,
+.charging-visual--starting {
+  --cv-accent: #059669;
+  --cv-fill: #6ee7b7;
+}
+.charging-visual--complete {
+  --cv-accent: #4f46e5;
+  --cv-fill: #a5b4fc;
+}
+.charging-visual--disabled svg,
+.charging-visual--asleep svg,
+.charging-visual--pending svg {
+  opacity: 0.6;
+}
+
+.cv-post { fill: #334155; }
+.cv-lamp { fill: var(--cv-accent); }
+.cv-bolt { fill: #f8fafc; }
+.cv-cable { fill: none; stroke: #94a3b8; stroke-width: 5; stroke-linecap: round; }
+.cv-flow { fill: none; stroke: var(--cv-accent); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 7 13; }
+.cv-plug { fill: #475569; }
+.cv-shell { fill: #f1f5f9; }
+.cv-level { fill: var(--cv-fill); transform-box: fill-box; transform-origin: left; }
+.cv-target { fill: var(--cv-fill); opacity: 0.35; transform-box: fill-box; transform-origin: left; }
+.cv-outline { fill: none; stroke: #94a3b8; stroke-width: 2; }
+.cv-terminal { fill: #94a3b8; }
+.cv-limit { stroke: #475569; stroke-width: 1.5; stroke-dasharray: 3 2; }
+.cv-limit-label { fill: #64748b; font-size: 10px; }
+.cv-percent { fill: #0f172a; font-size: 17px; font-weight: 700; }
+.cv-check { fill: none; stroke: var(--cv-accent); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.cv-sleep { fill: #64748b; font-weight: 700; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cv-level { transition: transform 900ms ease-out; }
+  .charging-visual--charging .cv-flow { animation: cv-flow var(--flow-duration) linear infinite; }
+  .charging-visual--charging .cv-target { animation: cv-target 2.6s ease-out infinite; }
+  .charging-visual--starting .cv-lamp,
+  .charging-visual--starting .cv-flow { animation: cv-blink 1.2s ease-in-out infinite; }
+  .charging-visual--pending .cv-shell { animation: cv-blink 1.6s ease-in-out infinite; }
+  .charging-visual--complete .cv-check { stroke-dasharray: 28; animation: cv-draw 700ms ease-out; }
+  .charging-visual--asleep .cv-sleep { animation: cv-breathe 4s ease-in-out infinite; }
+}
+
+@keyframes cv-flow { to { stroke-dashoffset: -40; } }
+@keyframes cv-target {
+  0% { transform: scaleX(0); opacity: 0.7; }
+  70% { transform: scaleX(1); opacity: 0.45; }
+  100% { transform: scaleX(1); opacity: 0; }
+}
+@keyframes cv-blink { 50% { opacity: 0.3; } }
+@keyframes cv-draw { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
+@keyframes cv-breathe { 50% { opacity: 0.35; transform: translateY(-3px); } }

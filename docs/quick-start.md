@@ -153,7 +153,7 @@ JSON editing is needed.
 | 6 — Charger Settings | Per-vehicle max/min charge amps |
 | 7 — Energy Monitor | Shelly EM IP address and type — "Test connection" probes the device through the backend (no CORS issues) |
 | 8 — Circuit & Strategy | Home circuit limit, overload strategy (proportional or priority) |
-| 9 — Security | HTTP Basic Auth. Optional, but the manual vehicle controls (wake, charge limit, refresh) stay locked until you enable it — see [Vehicle controls](#vehicle-controls) |
+| 9 — Security | HTTP Basic Auth. Optional, but the manual vehicle controls stay locked until you enable it — see [Vehicle controls](#vehicle-controls) |
 | 10 — Done | Review and apply — config is written to `config/system.json` and `config/vehicles.json` |
 
 After the wizard completes the application is fully operational.
@@ -208,7 +208,7 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 | `auth.passwordHash` | Stored password hash (never returned by the API). |
 
 > **Warning:** Basic Auth covers only the vehicle command endpoints
-> (`POST /api/v1/vehicles/{id}/wake`, `/charge-limit`, `/refresh`). Status,
+> (see the table under [Vehicle controls](#vehicle-controls)). Status,
 > vehicle CRUD, config and `/overload` remain open to anyone who can reach the
 > API port. Keep the app on a trusted network — enabling Basic Auth is not a
 > substitute for that.
@@ -217,8 +217,8 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 
 ## Vehicle controls
 
-The dashboard can wake a car, change its charge limit, and force a telemetry
-refetch. These change your car's physical state, so they are the one part of
+The dashboard can wake a car, control charging, climate, locks, Sentry Mode and
+lights, and force a telemetry refetch. These change your car's physical state, so they are the one part of
 the API that requires authentication — and they **fail closed**: with Basic
 Auth switched off the endpoints refuse the request rather than allowing it.
 
@@ -227,6 +227,26 @@ Auth switched off the endpoints refuse the request rather than allowing it.
 | `POST /api/v1/vehicles/{id}/wake` | Asks Tesla to wake the car. Returns `202` as soon as Tesla accepts — the car takes a few more seconds to come online. |
 | `POST /api/v1/vehicles/{id}/charge-limit` | Sets the target state of charge. Body: `{"percent": 50-100}`. |
 | `POST /api/v1/vehicles/{id}/refresh` | Drops cached telemetry and refetches in the background. Returns `202`; fresh data arrives on a later poll. |
+| `POST /api/v1/vehicles/{id}/charge/start`, `/charge/stop` | Starts or stops charging. |
+| `POST /api/v1/vehicles/{id}/charge-amps` | Sets the charging amps. Body: `{"amps": 16}`, a whole number between the vehicle's `chargerMinAmps` and `chargerMaxAmps`. Refused with `409` during an overload session. |
+| `POST /api/v1/vehicles/{id}/charge-port/open`, `/charge-port/close` | Opens or closes the charge port. |
+| `POST /api/v1/vehicles/{id}/climate/start`, `/climate/stop` | Starts or stops climate preconditioning. |
+| `POST /api/v1/vehicles/{id}/doors/lock`, `/doors/unlock` | Locks or unlocks the car. |
+| `POST /api/v1/vehicles/{id}/sentry-mode` | Turns Sentry Mode on or off. Body: `{"on": true}`. |
+| `POST /api/v1/vehicles/{id}/flash-lights` | Flashes the headlights. |
+
+> **Warning:** These credentials can unlock the car. Basic Auth sends them with
+> every request, so use HTTPS if the connection leaves your home network, and
+> pick a strong password.
+
+### Manual amps and overload protection
+
+- During an overload session, manual amps are refused. The session restores the
+  amps that were set before it started, so a value you set earlier is kept.
+- Outside a session, a manual value can still push the house over
+  `homeMaxAmps`. The energy monitor then starts a session and lowers it, as it
+  would for a value set in the Tesla app. Without the monitor running, nothing
+  lowers it.
 
 ### Enabling them
 
@@ -248,7 +268,7 @@ controls, and each card shows *Controls locked*.
 |---|---|
 | `403` | Basic Auth is not enabled — nothing to sign in to. Turn it on in Settings. |
 | `401` | Missing or wrong credentials. |
-| `409` | The car refused the command, usually because it is asleep. Wake it and retry. |
+| `409` | The car refused the command, usually because it is asleep. Wake it and retry. For charging amps, also returned while an overload session is active. |
 | `408` | The car did not answer in time — normal when it is asleep. |
 
 ---

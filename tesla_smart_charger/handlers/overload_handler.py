@@ -4,6 +4,8 @@ import math
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException
@@ -22,6 +24,13 @@ tsc_logger = logger.get_logger()
 _session_lock = threading.Lock()
 _session_active = False
 
+_manual_amps_lock = threading.Lock()
+_MANUAL_AMPS_WAIT_SECS = 15
+
+
+class ManualAmpsRefusedError(Exception):
+    """Raised when a manual amp change would interfere with overload handling."""
+
 
 def is_session_active() -> bool:
     """Return whether an overload handling session is currently active."""
@@ -33,6 +42,47 @@ def _set_session(*, active: bool) -> None:
     global _session_active
     with _session_lock:
         _session_active = active
+
+
+def _claim_session() -> bool:
+    """Atomically mark a session active; False when one already is."""
+    global _session_active
+    with _session_lock:
+        if _session_active:
+            return False
+        _session_active = True
+        return True
+
+
+@contextmanager
+def manual_amps_change() -> Iterator[None]:
+    """
+    Guard a manual amp command against running alongside an overload session.
+
+    A session claims its flag first and then waits for this lock, so a manual
+    command either completes before the session reads the vehicle's requested
+    amps, or is refused.
+    """
+    if not _manual_amps_lock.acquire(blocking=False):
+        msg = "Another charging amps change is in progress"
+        raise ManualAmpsRefusedError(msg)
+    try:
+        if is_session_active():
+            msg = (
+                "An overload session is controlling the charging amps; "
+                "try again once it ends"
+            )
+            raise ManualAmpsRefusedError(msg)
+        yield
+    finally:
+        _manual_amps_lock.release()
+
+
+def _wait_for_manual_amps_change() -> None:
+    if _manual_amps_lock.acquire(timeout=_MANUAL_AMPS_WAIT_SECS):
+        _manual_amps_lock.release()
+    else:
+        tsc_logger.warning("Manual amps change still in flight; not waiting further.")
 
 
 # ─── Database helpers ──────────────────────────────────────────────────────────
@@ -293,12 +343,27 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
     Returns ``(True, message)`` if a session was started,
     ``(False, reason)`` if it was not.
     """
-    if is_session_active():
-        return False, "overload handling session already active"
-
     if not app_config.vehicles:
         return False, "no vehicles configured"
 
+    if not _claim_session():
+        return False, "overload handling session already active"
+
+    started = False
+    try:
+        _wait_for_manual_amps_change()
+        started = _start_session(app_config)
+    finally:
+        if not started:
+            _set_session(active=False)
+
+    if not started:
+        return False, "no vehicles are currently charging"
+    return True, "overload handler session started"
+
+
+def _start_session(app_config: AppConfig) -> bool:
+    """Apply the initial downstep and spawn the handler; False if none charging."""
     cfg = app_config.system
     initial_applied = False
     intended_limits: dict[str, float] = {}
@@ -330,7 +395,7 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
                 tsc_logger.exception("Initial downstep failed for %s", vehicle.id)
 
     if not initial_applied:
-        return False, "no vehicles are currently charging"
+        return False
 
     t = threading.Thread(
         target=handle_overload,
@@ -339,7 +404,7 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
         daemon=True,
     )
     t.start()
-    return True, "overload handler session started"
+    return True
 
 
 # ─── Main overload handler ────────────────────────────────────────────────────

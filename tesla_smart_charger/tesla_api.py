@@ -294,6 +294,56 @@ class TeslaAPI:
             )
         return self._send_command("charge_stop", {})
 
+    def _send_vin_command(self, command: str, payload: dict | None = None) -> dict:
+        """Send a command the proxy only accepts with a VIN in the path."""
+        if not self.vehicle.vin:
+            raise HTTPException(
+                status_code=400,
+                detail=f"VIN is required for the {command} command",
+            )
+        return self._send_command(command, payload or {})
+
+    def set_charging_amps(self, amps: int) -> dict:
+        """
+        Set the charging amps on behalf of a user.
+
+        Unlike ``set_charge_amp_limit``, which the overload handler uses, this
+        is not retried and reports a refusal by the vehicle as an error.
+        """
+        return self._send_vin_command("set_charging_amps", {"charging_amps": amps})
+
+    def open_charge_port(self) -> dict:
+        """Open the charge port, or release the connector when plugged in."""
+        return self._send_vin_command("charge_port_door_open")
+
+    def close_charge_port(self) -> dict:
+        """Close the charge port door."""
+        return self._send_vin_command("charge_port_door_close")
+
+    def start_climate(self) -> dict:
+        """Start climate preconditioning."""
+        return self._send_vin_command("auto_conditioning_start")
+
+    def stop_climate(self) -> dict:
+        """Stop climate preconditioning."""
+        return self._send_vin_command("auto_conditioning_stop")
+
+    def lock_doors(self) -> dict:
+        """Lock the vehicle."""
+        return self._send_vin_command("door_lock")
+
+    def unlock_doors(self) -> dict:
+        """Unlock the vehicle."""
+        return self._send_vin_command("door_unlock")
+
+    def flash_lights(self) -> dict:
+        """Briefly flash the headlights."""
+        return self._send_vin_command("flash_lights")
+
+    def set_sentry_mode(self, *, on: bool) -> dict:
+        """Turn Sentry Mode on or off."""
+        return self._send_vin_command("set_sentry_mode", {"on": on})
+
     def refresh_token(self, region: str = "eu") -> tuple[str, str] | None:
         """
         Exchange the vehicle's refresh_token for a new access/refresh token pair.

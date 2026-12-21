@@ -1,5 +1,8 @@
 """Tests for the overload handler — updated for v2 multi-vehicle architecture."""
 
+import threading
+import time
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -231,3 +234,140 @@ def test_ramp_up_invalidates_telemetry_cache() -> None:
         )
 
     mock_invalidate.assert_called_once_with(vehicle.id)
+
+
+# ─── Manual amps vs. overload sessions ────────────────────────────────────────
+
+
+@pytest.fixture
+def _idle_session() -> Iterator[None]:
+    """Leave the session flag cleared whatever the test does."""
+    overload_handler._set_session(active=False)
+    yield
+    overload_handler._set_session(active=False)
+
+
+def _charging_data(request_amps: int) -> dict:
+    return {
+        "state": "online",
+        "charge_state": {
+            "charging_state": "Charging",
+            "charger_actual_current": request_amps,
+            "charge_current_request": request_amps,
+        },
+    }
+
+
+def _attempt_manual_change() -> bool:
+    """Return whether a manual amps change is currently allowed."""
+    try:
+        with overload_handler.manual_amps_change():
+            return True
+    except overload_handler.ManualAmpsRefusedError:
+        return False
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_manual_amps_refused_before_the_initial_downstep() -> None:
+    """The session is claimed before vehicle data is read, not once it spawns."""
+    app_config = _make_app_config()
+    app_config._vehicles = [_make_vehicle()]
+    allowed: list[bool] = []
+
+    def _read_data() -> dict:
+        allowed.append(_attempt_manual_change())
+        return _charging_data(20)
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
+        overload_handler.threading, "Thread"
+    ) as thread_cls:
+        api_cls.return_value.get_vehicle_data.side_effect = _read_data
+        started, _ = overload_handler.trigger_overload(app_config)
+
+    assert started is True
+    assert allowed == [False]
+    assert overload_handler.is_session_active() is True
+    api_cls.return_value.set_charge_amp_limit.assert_called_once_with(10)
+    assert thread_cls.call_args.kwargs["args"][1] == {"vehicle-1": 20.0}
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_session_waits_for_an_in_flight_manual_change() -> None:
+    """A manual value sent just before a session is the one it restores."""
+    app_config = _make_app_config()
+    app_config._vehicles = [_make_vehicle()]
+    requested = {"amps": 24}
+    real_thread = threading.Thread
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls, patch.object(
+        overload_handler.threading, "Thread"
+    ) as thread_cls:
+        api_cls.return_value.get_vehicle_data.side_effect = lambda: _charging_data(
+            requested["amps"]
+        )
+        trigger = real_thread(
+            target=overload_handler.trigger_overload, args=(app_config,)
+        )
+        with overload_handler.manual_amps_change():
+            trigger.start()
+            deadline = time.monotonic() + 5
+            while (
+                not overload_handler.is_session_active()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            api_cls.return_value.get_vehicle_data.assert_not_called()
+            requested["amps"] = 12
+        trigger.join(timeout=5)
+
+    assert thread_cls.call_args.kwargs["args"][1] == {"vehicle-1": 12.0}
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_session_released_when_nothing_is_charging() -> None:
+    """A trigger that starts nothing must not keep manual control locked out."""
+    app_config = _make_app_config()
+    app_config._vehicles = [_make_vehicle()]
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls:
+        api_cls.return_value.get_vehicle_data.return_value = {"state": "asleep"}
+        started, _ = overload_handler.trigger_overload(app_config)
+
+    assert started is False
+    assert _attempt_manual_change() is True
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_session_released_when_the_trigger_crashes() -> None:
+    """An unexpected error during the downstep must release the session."""
+    app_config = _make_app_config()
+    app_config._vehicles = [_make_vehicle()]
+
+    with patch.object(overload_handler, "TeslaAPI") as api_cls:
+        api_cls.return_value.get_vehicle_data.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            overload_handler.trigger_overload(app_config)
+
+    assert overload_handler.is_session_active() is False
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_second_trigger_is_refused_while_active() -> None:
+    """Only one session can be claimed at a time."""
+    app_config = _make_app_config()
+    app_config._vehicles = [_make_vehicle()]
+    overload_handler._set_session(active=True)
+
+    started, reason = overload_handler.trigger_overload(app_config)
+
+    assert started is False
+    assert "already active" in reason
+    assert overload_handler.is_session_active() is True
+
+
+@pytest.mark.usefixtures("_idle_session")
+def test_concurrent_manual_changes_are_refused() -> None:
+    """Two manual changes never overlap, and the lock is released afterwards."""
+    with overload_handler.manual_amps_change():
+        assert _attempt_manual_change() is False
+    assert _attempt_manual_change() is True
