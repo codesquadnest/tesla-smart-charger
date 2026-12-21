@@ -45,7 +45,28 @@
   .badge-yellow {
     @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-700;
   }
+  .energy-flow {
+    animation: energy-flow 1s linear infinite;
+  }
+  .energy-flow-reverse {
+    animation-direction: reverse;
+  }
   .badge-slate {
     @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600;
+  }
+}
+
+@keyframes energy-flow {
+  from {
+    stroke-dashoffset: 14;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .energy-flow {
+    animation: none;
   }
 }

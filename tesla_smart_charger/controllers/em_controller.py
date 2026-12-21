@@ -11,9 +11,17 @@ to be used.
 
 from abc import ABC, abstractmethod
 
+from tesla_smart_charger import constants
+
 
 class EnergyMonitorController(ABC):
     """Abstract class that defines the interface for the controller."""
+
+    channels: list[int] = constants.EM_DEFAULT_CHANNELS
+
+    def set_channels(self, channels: list[int]) -> None:
+        """Set which meter channels are summed as the main meter reading."""
+        self.channels = list(channels)
 
     @abstractmethod
     def get_state(self) -> str:

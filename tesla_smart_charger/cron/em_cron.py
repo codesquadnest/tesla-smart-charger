@@ -1,6 +1,7 @@
 """Energy-monitor polling cron — triggers overload handling when needed."""
 
 import threading
+import time
 
 from retrying import retry
 
@@ -19,6 +20,8 @@ OVERLOAD = False
 # read by the status endpoint so the dashboard shows live home consumption.
 # Initialised to None so the dashboard shows "—" until the first poll.
 LAST_CONSUMPTION_AMPS: float | None = None
+
+LAST_READING: tuple[float, float] | None = None
 
 
 def _toggle_overload(*, overload: bool) -> bool:
@@ -62,6 +65,7 @@ def _check_power_consumption(
     cfg = app_config.system
 
     try:
+        em_ctrl.set_channels(cfg.energyMonitorChannels)
         watts = em_ctrl.get_consumption()
         if watts is None:
             # Unify with the RequestException path below via one except block.
@@ -69,8 +73,9 @@ def _check_power_consumption(
             raise ValueError(msg)  # noqa: TRY301
         em_amps = float(watts) / max(cfg.voltage, 1.0)
         tsc_logger.debug("Consumption: %.2f A (%.1f W)", em_amps, watts)
-        global LAST_CONSUMPTION_AMPS
+        global LAST_CONSUMPTION_AMPS, LAST_READING
         LAST_CONSUMPTION_AMPS = em_amps
+        LAST_READING = (float(watts), time.monotonic())
     except (ValueError, TypeError):
         tsc_logger.exception("Error reading consumption")
         return

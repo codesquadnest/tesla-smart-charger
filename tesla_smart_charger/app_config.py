@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from tesla_smart_charger import logger
+from tesla_smart_charger import energy_config, logger
 from tesla_smart_charger.models import (
     AuthConfig,
     SystemConfig,
@@ -76,6 +76,7 @@ class AppConfig:
             # Handle nested auth dict
             if "auth" in data and isinstance(data["auth"], dict):
                 data["auth"] = AuthConfig(**data["auth"])
+            energy_config.sanitise_loaded(data)
             self._system = SystemConfig(**data)
         except FileNotFoundError:
             tsc_logger.info("system.json not found — using defaults.")

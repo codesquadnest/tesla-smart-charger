@@ -179,6 +179,8 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 |---------|-------------|
 | `energyMonitorType` | Hardware model. Currently only `shelly_em` is supported. |
 | `energyMonitorIp` | IP address of the energy monitor on the local network. |
+| `energyMonitorChannels` | Meter channels added together as the home's grid draw, counting from 0. Default `[0, 1]`. Leave out any channel whose clamp is on a solar or battery circuit. |
+| `solarSource`, `batterySource` | Optional, display-only meters. See [Solar and home battery](energy-sources.md). |
 
 ### Circuit & Strategy
 

@@ -26,8 +26,6 @@ class ShellyEMController(EnergyMonitorController):
         self.state = constants.EM_CONTROLLER_STATE_IDLE
         self.consumption = 0.0
         self.last_consumption = 0.0
-        self.emeter0 = 0.0
-        self.emeter1 = 0.0
         self.url = f"http://{host}/status/"
 
     def get_state(self) -> str:
@@ -77,9 +75,9 @@ class ShellyEMController(EnergyMonitorController):
         # Save the last known consumption
         self.last_consumption = self.consumption
 
-        # Extract and sum the power readings from both meters
-        self.emeter0 = data.get("emeters", [{}])[0].get("power", 0.0)
-        self.emeter1 = data.get("emeters", [{}])[1].get("power", 0.0)
-        self.consumption = self.emeter0 + self.emeter1
+        emeters = data.get("emeters", [{}])
+        self.consumption = sum(
+            emeters[channel].get("power", 0.0) for channel in self.channels
+        )
 
         return self.consumption

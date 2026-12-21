@@ -155,6 +155,7 @@ def _get_consumption(em_ctrl: EnergyMonitorController, app_config: AppConfig) ->
     """Return current consumption in amps, 0.0 on error."""
     voltage = app_config.system.voltage
     try:
+        em_ctrl.set_channels(app_config.system.energyMonitorChannels)
         watts = em_ctrl.get_consumption()
         amps = float(watts) / voltage
         tsc_logger.debug(

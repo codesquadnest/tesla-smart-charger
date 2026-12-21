@@ -7,6 +7,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from tesla_smart_charger import constants
+
 
 class TeslaRegion(str, Enum):
     """Supported Tesla Fleet API regions."""
@@ -23,6 +25,29 @@ class OverloadStrategy(str, Enum):
     PRIORITY = (
         "priority"  # Vehicles reduced in priority order (1 = highest, reduce last)
     )
+
+
+class EnergySourceType(str, Enum):
+    """Supported meters for the optional solar and battery sources."""
+
+    SHELLY_EM = "shelly_em"
+    SHELLY_GEN2_EM1 = "shelly_gen2_em1"
+    SHELLY_GEN2_EM = "shelly_gen2_em"
+
+
+class EnergySourceConfig(BaseModel):
+    """
+    Meter assignment for one optional power source.
+
+    After ``invert`` is applied, solar is positive when generating and the
+    battery is positive when discharging, negative when charging.
+    """
+
+    enabled: bool = False
+    type: EnergySourceType = EnergySourceType.SHELLY_EM
+    ip: str = ""
+    channels: list[int] = Field(default_factory=lambda: [0])
+    invert: bool = False
 
 
 class AuthConfig(BaseModel):
@@ -59,6 +84,11 @@ class SystemConfig(BaseModel):
     region: TeslaRegion = TeslaRegion.EU
     energyMonitorIp: str = ""
     energyMonitorType: str = "shelly_em"
+    energyMonitorChannels: list[int] = Field(
+        default_factory=lambda: list(constants.EM_DEFAULT_CHANNELS)
+    )
+    solarSource: EnergySourceConfig = Field(default_factory=EnergySourceConfig)
+    batterySource: EnergySourceConfig = Field(default_factory=EnergySourceConfig)
     sleepTimeSecs: int = 30
     downStepPercentage: float = 0.5
     upStepPercentage: float = 0.25
@@ -107,6 +137,29 @@ class VehicleStatus(BaseModel):
     refreshing: bool = False
 
 
+class PowerReading(BaseModel):
+    """One power value with its freshness; ``watts`` is None when unusable."""
+
+    state: str
+    watts: float | None = None
+    ageSecs: float | None = None
+    error: str | None = None
+
+
+class EnergyStatus(BaseModel):
+    """
+    Power flows around the home, in watts.
+
+    Grid is positive when importing, solar when generating, battery when
+    discharging.  ``home`` is derived from the other three.
+    """
+
+    grid: PowerReading
+    solar: PowerReading
+    battery: PowerReading
+    home: PowerReading
+
+
 class SystemStatus(BaseModel):
     """Overall system status returned by GET /api/v1/status."""
 
@@ -120,4 +173,5 @@ class SystemStatus(BaseModel):
     homeMaxAmps: float
     region: str
     voltage: float
+    energy: EnergyStatus | None = None
     vehicles: list[VehicleStatus] = Field(default_factory=list)

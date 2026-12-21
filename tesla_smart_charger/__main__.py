@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from tesla_smart_charger import constants, logger, security, utils
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.controllers import db_controller
-from tesla_smart_charger.cron import em_cron, token_cron
+from tesla_smart_charger.cron import em_cron, energy_sources_cron, token_cron
 from tesla_smart_charger.handlers import overload_handler
 from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.routes import (
@@ -99,7 +99,11 @@ async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
     yield
     tsm_logger.info("Tesla Smart Charger shutting down.")
     stop_event.set()
-    for tname in ("tsc_energy_monitor_thread", "tsc_token_cron_thread"):
+    for tname in (
+        "tsc_energy_monitor_thread",
+        "tsc_energy_sources_thread",
+        "tsc_token_cron_thread",
+    ):
         t = _get_thread(tname)
         if t:
             t.join(timeout=10)
@@ -265,6 +269,11 @@ def main() -> None:
     if args.monitor:
         _start_thread(
             em_cron.start_cron_monitor, "tsc_energy_monitor_thread", app_config
+        )
+        _start_thread(
+            energy_sources_cron.start_cron_energy_sources,
+            "tsc_energy_sources_thread",
+            app_config,
         )
 
     uvicorn.run(app=app, host="0.0.0.0", port=args.port)
