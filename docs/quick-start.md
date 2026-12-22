@@ -151,12 +151,17 @@ JSON editing is needed.
 | 4 — Authorize | Opens Tesla sign-in in a popup; tokens are captured automatically. If your reverse proxy serves a static callback page instead of forwarding to the backend, paste the callback URL manually or use the hash-fallback method |
 | 5 — Select Vehicles | Pick which vehicles from your Tesla account to manage |
 | 6 — Charger Settings | Per-vehicle max/min charge amps |
-| 7 — Energy Monitor | Shelly EM IP address and type — "Test connection" probes the device through the backend (no CORS issues) |
+| 7 — Energy Monitor | Shelly EM IP address and type — "Test connection" probes the device through the backend (no CORS issues). Choose the main meter's channels and, optionally, add [solar and battery meters](energy-sources.md). These settings are checked when you press *Continue* |
 | 8 — Circuit & Strategy | Home circuit limit, overload strategy (proportional or priority) |
-| 9 — Security | HTTP Basic Auth. Optional, but the manual vehicle controls stay locked until you enable it — see [Vehicle controls](#vehicle-controls) |
-| 10 — Done | Review and apply — config is written to `config/system.json` and `config/vehicles.json` |
+| 9 — Security | HTTP Basic Auth. Optional, but the manual vehicle controls stay locked until you enable it — see [Vehicle controls](#vehicle-controls). You can also require a token for [`/overload`](#overload-endpoint) |
+| 10 — Done | Review and apply — config is written to `config/system.json` and `config/vehicles.json`. If you asked for an overload token, it is shown here once |
 
 After the wizard completes the application is fully operational.
+
+If setup stops halfway, open the dashboard and carry on. Applying again updates
+vehicles that were already added instead of adding them twice. Passwords and the
+Tesla sign-in are not kept when the page reloads, so you may have to enter them
+again.
 
 ---
 
@@ -208,13 +213,68 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 | `auth.enabled` | Enable HTTP Basic Auth. Required for the manual vehicle controls — see [Vehicle controls](#vehicle-controls). Does **not** protect the rest of the API. |
 | `auth.username` | Basic Auth username. ASCII only, without a colon. |
 | `auth.passwordHash` | Stored password hash (never returned by the API). |
+| `overloadAuth.enabled` | Require a token for `/overload`. Off by default. See [Overload endpoint](#overload-endpoint). |
+| `overloadAuth.tokenHash` | SHA-256 of the token (never returned by the API). Turn the token on in the dashboard rather than here. If `enabled` is `true` without a valid hash, every call is refused. |
 
 > **Warning:** Basic Auth covers only the vehicle command endpoints
 > (see the table under [Vehicle controls](#vehicle-controls)), adding, editing
-> and removing vehicles, and changing the credentials themselves. Status,
-> config and `/overload` remain open to anyone who can reach the
-> API port. Keep the app on a trusted network — enabling Basic Auth is not a
+> and removing vehicles, and changing the credentials or the overload token.
+> Status and config remain open to anyone who can reach the API port, and so
+> does `/overload` unless you require a token for it. Keep the app on a trusted network — enabling Basic Auth is not a
 > substitute for that.
+
+---
+
+## Overload endpoint
+
+`GET /overload` starts an overload session, which reduces charging. The app's
+own energy monitor does not need it. It is there for other devices, such as a
+second meter, and for testing by hand.
+
+It is open by default. To require a token, use **Settings → Overload endpoint →
+Require a token**, or tick the option in step 9 of the setup wizard:
+
+1. The app generates a token and shows it **once**. Copy it.
+2. Press the confirm button. Only then does the token take effect.
+3. Add the token to every device that calls `/overload`.
+
+Send the token in either form:
+
+```sh
+curl -H "Authorization: Bearer YOUR_TOKEN" http://<server-ip>:8000/overload
+curl "http://<server-ip>:8000/overload?token=YOUR_TOKEN"
+```
+
+Use the second form for callers that can only open a URL, such as Shelly
+webhooks. Prefer the header where you can: the app removes the token from its own
+logs, but a reverse proxy, a browser's history or the calling device may keep the
+full URL.
+
+| Status | Meaning |
+|---|---|
+| `200` | A session was started. |
+| `202` | The call was accepted but no session was started. The message says why. |
+| `401` | The token is missing or wrong, or no usable token is stored. |
+
+The token protects only this endpoint. The configuration API has no login, so
+someone on your network could still cause a session by lowering `homeMaxAmps`.
+
+### Replacing or turning off the token
+
+Both are in **Settings → Overload endpoint**. A new token replaces the current
+one when you confirm it, and the old one stops working at that moment.
+
+- With Basic Auth on, sign in. You do not need the current token.
+- With Basic Auth off, you need the current token. You also need it to turn on
+  Basic Auth, because the new credentials could then be used to replace it.
+
+### Lost overload token
+
+With Basic Auth on, sign in and generate a new one. With Basic Auth off:
+
+1. Stop the app.
+2. In `config/system.json`, set `enabled` under `overloadAuth` to `false`.
+3. Start the app. `/overload` is now open. Generate a new token in Settings.
 
 ---
 
@@ -287,7 +347,8 @@ credentials.
 1. Stop the app.
 2. In `config/system.json`, set `enabled` under `auth` to `false`.
 3. Start the app and set new credentials under **Settings → Security**. Do this
-   straight away: until then, anyone who can reach the app can set them.
+   straight away: until then, anyone who can reach the app can set them. If you
+   use an [overload token](#overload-endpoint), you are asked for it here.
 
 Leaving Basic Auth off is a supported choice — the energy monitor and automatic
 overload handling work exactly the same either way. You simply get no manual

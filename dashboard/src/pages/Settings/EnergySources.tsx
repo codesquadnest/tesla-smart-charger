@@ -75,26 +75,52 @@ export function EnergySourcesSection({ config }: { config: SystemConfig }) {
       <p className="text-sm text-slate-500 mt-1 mb-4">
         Optional meters shown on the dashboard. They never affect overload protection.
       </p>
-      <div className="space-y-6">
-        <SourceFields
-          id="solar"
-          title="Solar"
-          signHint="Should read positive while the panels generate."
-          source={solar}
-          defaultIp={config.energyMonitorIp}
-          onChange={setSolar}
-        />
-        <SourceFields
-          id="battery"
-          title="Home battery"
-          signHint="Should read positive while discharging and negative while charging."
-          source={battery}
-          defaultIp={config.energyMonitorIp}
-          onChange={setBattery}
-        />
-      </div>
+      <SolarBatteryFields
+        solar={solar}
+        battery={battery}
+        defaultIp={config.energyMonitorIp}
+        onSolarChange={setSolar}
+        onBatteryChange={setBattery}
+      />
       <SaveRow saving={update.isPending} saved={saved} onSave={save} error={update.error} />
     </Card>
+  )
+}
+
+interface SolarBatteryFieldsProps {
+  solar: EnergySourceConfig
+  battery: EnergySourceConfig
+  defaultIp: string
+  onSolarChange: (source: EnergySourceConfig) => void
+  onBatteryChange: (source: EnergySourceConfig) => void
+}
+
+export function SolarBatteryFields({
+  solar,
+  battery,
+  defaultIp,
+  onSolarChange,
+  onBatteryChange,
+}: SolarBatteryFieldsProps) {
+  return (
+    <div className="space-y-6">
+      <SourceFields
+        id="solar"
+        title="Solar"
+        signHint="Should read positive while the panels generate."
+        source={solar}
+        defaultIp={defaultIp}
+        onChange={onSolarChange}
+      />
+      <SourceFields
+        id="battery"
+        title="Home battery"
+        signHint="Should read positive while discharging and negative while charging."
+        source={battery}
+        defaultIp={defaultIp}
+        onChange={onBatteryChange}
+      />
+    </div>
   )
 }
 

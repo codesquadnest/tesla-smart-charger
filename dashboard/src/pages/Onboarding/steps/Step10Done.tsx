@@ -2,10 +2,14 @@ import { useState } from 'react'
 import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Alert } from '@/components/ui/Alert'
+import { Input } from '@/components/ui/Input'
+import { NewOverloadToken } from '@/components/auth/NewOverloadToken'
 import { SignInForm } from '@/components/auth/SignInForm'
 import { useCommandAuth } from '@/hooks/useCommandAuth'
 import { useStatus } from '@/hooks/useStatus'
+import { useConfig } from '@/hooks/useConfig'
 import { signIn } from '@/lib/authStore'
+import { meterSettings } from '@/lib/onboarding'
 import { configApi } from '@/api/config'
 import { vehiclesApi } from '@/api/vehicles'
 import { authApi } from '@/api/auth'
@@ -23,14 +27,52 @@ export function Step10Done({ state, back, finish }: Props) {
   const { data: status } = useStatus()
   const signedIn = useCommandAuth()
   const locked = Boolean(status?.authEnabled) && !signedIn
+  const { data: config } = useConfig()
+  const tokenEnabled = Boolean(config?.overloadAuth.enabled)
+  const needsCurrentToken =
+    tokenEnabled && state.authEnabled && status?.authEnabled === false
+  const [currentToken, setCurrentToken] = useState('')
+  const [newToken, setNewToken] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
   const [error, setError] = useState('')
 
-  const applyConfig = async () => {
+  const run = async (action: () => Promise<void>) => {
     setSaving(true)
     setError('')
     try {
+      await action()
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Setup failed. Please try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const complete = async () => {
+    await configApi.update({ configured: true })
+    setNewToken(null)
+    setDone(true)
+  }
+
+  const applyConfig = () =>
+    run(async () => {
+      const stored = await vehiclesApi.list()
+      const known = new Set(stored.map((v) => v.vin.trim().toUpperCase()))
+      if (
+        !state.accessToken &&
+        state.selectedTeslaVehicles.some((v) => !known.has(v.vin.trim().toUpperCase()))
+      ) {
+        throw new Error(
+          'The Tesla sign-in was lost when the page reloaded. Go back to Authorize and sign in again.'
+        )
+      }
+      if (state.authEnabled && !state.authPassword) {
+        throw new Error(
+          'The password was cleared when the page reloaded. Go back to Security and enter it again.'
+        )
+      }
+
       // 1. Save system config (but DON'T mark configured yet — only after all
       //    writes below succeed, so a mid-way failure doesn't leave onboarding
       //    marked complete with partial data).
@@ -38,15 +80,15 @@ export function Step10Done({ state, back, finish }: Props) {
         homeMaxAmps: state.homeMaxAmps,
         voltage: state.voltage,
         region: state.region as 'eu' | 'na' | 'ap',
-        energyMonitorIp: state.energyMonitorIp,
-        energyMonitorType: state.energyMonitorType,
+        ...meterSettings(state),
         sleepTimeSecs: state.sleepTimeSecs,
         downStepPercentage: state.downStepPercentage,
         overloadStrategy: state.overloadStrategy as 'proportional' | 'priority',
         maxSessionDuration: state.maxSessionDuration,
       })
 
-      // 2. Add each selected vehicle
+      // 2. Add each selected vehicle. The backend updates a VIN it already has,
+      //    so applying again cannot create duplicates.
       for (const [idx, v] of state.selectedTeslaVehicles.entries()) {
         const settings = state.vehicleSettings[v.id] ?? {
           chargerMaxAmps: 25,
@@ -74,19 +116,66 @@ export function Step10Done({ state, back, finish }: Props) {
           enabled: true,
           username: state.authUsername,
           password: state.authPassword,
+          currentOverloadToken: needsCurrentToken ? currentToken.trim() : undefined,
         })
         signIn(state.authUsername, state.authPassword)
       }
 
-      // 4. Everything succeeded — now mark onboarding complete.
-      await configApi.update({ configured: true })
+      // 4. Show the overload token before finishing: once onboarding is marked
+      //    complete, the app leaves this page and the token would be lost.
+      const { overloadAuth } = await configApi.get()
+      if (state.overloadToken && !overloadAuth.enabled) {
+        const { token } = await authApi.generateOverloadToken()
+        setNewToken(token)
+        return
+      }
 
-      setDone(true)
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Setup failed. Please try again.')
-    } finally {
-      setSaving(false)
-    }
+      // 5. Everything succeeded — now mark onboarding complete.
+      await complete()
+    })
+
+  const activateToken = (token: string) =>
+    run(async () => {
+      await authApi.activateOverloadToken(token)
+      await complete()
+    })
+
+  const finishWithoutToken = (token: string) =>
+    run(async () => {
+      const { overloadAuth } = await configApi.get()
+      if (overloadAuth.enabled) await authApi.disableOverloadToken(token)
+      await complete()
+    })
+
+  if (newToken && !done) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Overload Token</h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Your other settings are saved. This is the last step.
+          </p>
+        </div>
+        <div className="card p-6">
+          <NewOverloadToken
+            token={newToken}
+            replacing={false}
+            confirmLabel="I saved it, finish setup"
+            cancelLabel="Finish without a token"
+            busy={saving}
+            error={error}
+            onConfirm={() => activateToken(newToken)}
+            onCancel={() => finishWithoutToken(newToken)}
+          />
+        </div>
+        {locked && !saving && (
+          <SignInForm
+            title="Sign in to finish setup"
+            text="Turning on the token requires your Basic Auth credentials."
+          />
+        )}
+      </div>
+    )
   }
 
   return (
@@ -108,10 +197,37 @@ export function Step10Done({ state, back, finish }: Props) {
             <Row label="Overload strategy" value={state.overloadStrategy} />
             <Row label="Energy monitor" value={`${state.energyMonitorType} @ ${state.energyMonitorIp}`} />
             <Row
+              label="Main meter channels"
+              value={(state.energyMonitorChannels ?? config?.energyMonitorChannels ?? [])
+                .map((c) => c + 1)
+                .join(', ')}
+            />
+            <Row
+              label="Solar & battery"
+              value={
+                [
+                  (state.solarSource ?? config?.solarSource)?.enabled && 'Solar',
+                  (state.batterySource ?? config?.batterySource)?.enabled && 'Home battery',
+                ]
+                  .filter(Boolean)
+                  .join(', ') || 'None'
+              }
+            />
+            <Row
               label="Vehicles"
               value={state.selectedTeslaVehicles.map((v) => v.display_name).join(', ')}
             />
             <Row label="Auth" value={state.authEnabled ? `Enabled (${state.authUsername})` : 'Disabled'} />
+            <Row
+              label="Overload token"
+              value={
+                tokenEnabled
+                  ? 'Already required'
+                  : state.overloadToken
+                  ? 'Shown in the next step'
+                  : 'Not required'
+              }
+            />
           </div>
 
           {locked && !saving && (
@@ -121,13 +237,24 @@ export function Step10Done({ state, back, finish }: Props) {
             />
           )}
 
+          {needsCurrentToken && (
+            <Input
+              label="Current overload token"
+              type="password"
+              autoComplete="off"
+              hint="Needed to turn on Basic Auth, because this token is the only protection in place."
+              value={currentToken}
+              onChange={(e) => setCurrentToken(e.target.value)}
+            />
+          )}
+
           {error && <Alert type="error">{error}</Alert>}
 
           <div className="flex gap-3">
             <Button variant="secondary" onClick={back}>
               Back
             </Button>
-            <Button onClick={applyConfig} loading={saving} disabled={locked} className="flex-1">
+            <Button onClick={applyConfig} loading={saving} disabled={locked || (needsCurrentToken && !currentToken.trim())} className="flex-1">
               Apply &amp; Launch Dashboard
             </Button>
           </div>

@@ -1,13 +1,17 @@
 """Application configuration manager for Tesla Smart Charger."""
 
 import json
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from tesla_smart_charger import energy_config, logger
 from tesla_smart_charger.models import (
     AuthConfig,
+    OverloadAuthConfig,
     SystemConfig,
     TeslaRegion,
     VehicleConfig,
@@ -37,6 +41,7 @@ class AppConfig:
         self._system: SystemConfig | None = None
         self._vehicles: list[VehicleConfig] = []
         self._rejected: dict[str, Any] = {}
+        self._lock = threading.RLock()
 
     # ─── Properties ───────────────────────────────────────────────────────────
 
@@ -75,10 +80,25 @@ class AppConfig:
             self._load_system()
             self._load_vehicles()
 
+    @staticmethod
+    def _load_overload_auth(raw: object) -> OverloadAuthConfig:
+        """Parse the token settings; invalid ones refuse every call, not allow it."""
+        try:
+            return OverloadAuthConfig.model_validate(raw)
+        except ValidationError:
+            tsc_logger.error(  # noqa: TRY400 - the traceback would print the hash
+                "Invalid overloadAuth in system.json — /overload refuses all calls."
+            )
+            return OverloadAuthConfig(enabled=True)
+
     def _load_system(self) -> None:
+        overload_auth = OverloadAuthConfig()
         try:
             with self._system_file.open("r") as f:
                 data = json.load(f)
+            if "overloadAuth" in data:
+                overload_auth = self._load_overload_auth(data["overloadAuth"])
+                data["overloadAuth"] = overload_auth
             # Handle nested auth dict
             if "auth" in data and isinstance(data["auth"], dict):
                 data["auth"] = AuthConfig(**data["auth"])
@@ -91,7 +111,7 @@ class AppConfig:
         # defaults rather than prevent the app from starting.
         except Exception:
             tsc_logger.exception("Failed to load system.json")
-            self._system = SystemConfig()
+            self._system = SystemConfig(overloadAuth=overload_auth)
 
     def _load_vehicles(self) -> None:
         try:
@@ -197,29 +217,56 @@ class AppConfig:
 
     def add_vehicle(self, vehicle: VehicleConfig) -> VehicleConfig:
         """Append *vehicle* to the vehicle list and persist it."""
-        self._vehicles.append(vehicle)
-        self.save_vehicles()
+        with self._lock:
+            self._vehicles.append(vehicle)
+            self.save_vehicles()
         return vehicle
+
+    def add_or_update_vehicle(
+        self, vehicle: VehicleConfig
+    ) -> tuple[VehicleConfig, bool]:
+        """
+        Add *vehicle*, or update the one that already has its VIN.
+
+        Repeating a request therefore cannot create a duplicate.  Only fields set
+        on *vehicle* are changed, and blank tokens never replace stored ones.
+        Returns the stored vehicle and whether it was newly added.
+        """
+        vin = vehicle.vin.strip().upper()
+        with self._lock:
+            existing = next(
+                (v for v in self._vehicles if vin and v.vin.strip().upper() == vin),
+                None,
+            )
+            if existing is None:
+                return self.add_vehicle(vehicle), True
+            updates = vehicle.model_dump(exclude_unset=True, exclude={"id"})
+            for field in ("teslaAccessToken", "teslaRefreshToken"):
+                if not updates.get(field):
+                    updates.pop(field, None)
+            return self.update_vehicle(existing.id, updates), False
 
     def update_vehicle(
         self, vehicle_id: str, updates: dict[str, Any]
     ) -> VehicleConfig | None:
         """Apply *updates* to the vehicle with *vehicle_id* and persist it."""
-        for i, v in enumerate(self._vehicles):
-            if v.id == vehicle_id:
-                updated = v.model_copy(update=updates)
-                self._vehicles[i] = updated
-                self.save_vehicles()
-                return updated
+        with self._lock:
+            for i, v in enumerate(self._vehicles):
+                if v.id == vehicle_id:
+                    updated = v.model_copy(update=updates)
+                    self._vehicles[i] = updated
+                    self.save_vehicles()
+                    return updated
         return None
 
     def remove_vehicle(self, vehicle_id: str) -> bool:
         """Remove the vehicle with *vehicle_id*; return whether it was found."""
-        original_len = len(self._vehicles)
-        self._vehicles = [v for v in self._vehicles if v.id != vehicle_id]
-        if len(self._vehicles) < original_len:
-            self.save_vehicles()
-            return True
+        with self._lock:
+            original_len = len(self._vehicles)
+            self._vehicles = [v for v in self._vehicles if v.id != vehicle_id]
+            if len(self._vehicles) < original_len:
+                self.save_vehicles()
+                return True
         return False
 
     def update_vehicle_tokens(
@@ -234,19 +281,30 @@ class AppConfig:
     # ─── System helpers ────────────────────────────────────────────────────────
 
     def update_system(self, updates: dict[str, Any]) -> SystemConfig:
-        """Merge *updates* into the system config and persist."""
-        current = self._system.model_dump()
-        # Handle nested auth updates
-        if "auth" in updates and isinstance(updates["auth"], dict):
-            current["auth"].update(updates.pop("auth"))
-        current.update(updates)
-        self._system = SystemConfig(**current)
-        for field in updates:
-            self._rejected.pop(field, None)
-        self.save_system()
-        return self._system
+        """
+        Merge *updates* into the system config and persist.
+
+        If saving fails, the previous config stays in effect.
+        """
+        with self._lock:
+            previous = self._system
+            rejected = dict(self._rejected)
+            current = previous.model_dump()
+            # Handle nested auth updates
+            if "auth" in updates and isinstance(updates["auth"], dict):
+                current["auth"].update(updates.pop("auth"))
+            current.update(updates)
+            self._system = SystemConfig(**current)
+            for field in updates:
+                self._rejected.pop(field, None)
+            try:
+                self.save_system()
+            except OSError:
+                self._system = previous
+                self._rejected = rejected
+                raise
+            return self._system
 
     def mark_configured(self) -> None:
         """Mark the setup as completed (called after onboarding wizard finishes)."""
-        self._system = self._system.model_copy(update={"configured": True})
-        self.save_system()
+        self.update_system({"configured": True})

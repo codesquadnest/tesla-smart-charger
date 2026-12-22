@@ -76,12 +76,14 @@ def list_vehicles() -> JSONResponse:
 
 @router.post("", dependencies=_guarded)
 def add_vehicle(body: VehicleCreate) -> JSONResponse:
-    """Add a new managed vehicle."""
+    """Add a managed vehicle, or update the one that already has this VIN."""
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
-    vehicle = VehicleConfig(**body.model_dump())
-    added = _app_config.add_vehicle(vehicle)
-    return JSONResponse(_redact(added), status_code=201)
+    vehicle = VehicleConfig(**body.model_dump(exclude_unset=True))
+    stored, added = _app_config.add_or_update_vehicle(vehicle)
+    if not added:
+        telemetry_cache.invalidate(stored.id)
+    return JSONResponse(_redact(stored), status_code=201 if added else 200)
 
 
 @router.get("/{vehicle_id}")
