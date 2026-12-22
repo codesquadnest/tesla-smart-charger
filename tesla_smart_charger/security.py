@@ -1,10 +1,14 @@
 """
-Password hashing and the HTTP Basic Auth guard for vehicle command endpoints.
+Password hashing and the HTTP Basic Auth guards.
 
 Commands with physical-world effects (waking a car, changing its charge limit)
 are gated behind ``require_auth``.  The guard **fails closed**: when Basic Auth
 has not been configured the commands are refused outright rather than left open,
 so an unprotected deployment cannot be driven by anyone who can reach the port.
+
+Changing the credentials themselves, or a vehicle's configuration, could be used
+to get around that, so those endpoints use ``require_auth_if_configured``: open
+for first-time setup, guarded as soon as Basic Auth is configured.
 """
 
 import secrets
@@ -45,8 +49,16 @@ def hash_password(password: str) -> str:
 
 
 def check_password(password: str, hashed: str) -> bool:
-    """Verify a password against a stored hash produced by `hash_password`."""
-    return bcrypt.checkpw(password.encode(), hashed.encode())
+    """
+    Verify a password against a stored hash produced by `hash_password`.
+
+    bcrypt raises for input it cannot handle, such as over 72 bytes; that is
+    simply not a match.
+    """
+    try:
+        return bcrypt.checkpw(password.encode(), hashed.encode())
+    except ValueError:
+        return False
 
 
 def auth_configured() -> bool:
@@ -83,7 +95,9 @@ def require_auth(
     auth = _app_config.system.auth
     # compare_digest on the username too: a plain == leaks its length/prefix
     # through timing, and the password check below is only reached on a match.
-    username_ok = secrets.compare_digest(credentials.username, auth.username)
+    username_ok = secrets.compare_digest(
+        credentials.username.encode(), auth.username.encode()
+    )
     password_ok = check_password(credentials.password, auth.passwordHash)
     if not (username_ok and password_ok):
         tsc_logger.warning(
@@ -97,3 +111,34 @@ def require_auth(
         )
 
     return credentials.username
+
+
+def require_auth_if_configured(
+    credentials: Annotated[HTTPBasicCredentials | None, Depends(_basic)],
+) -> None:
+    """
+    FastAPI dependency for endpoints that must work before auth is set up.
+
+    Leaves them open until Basic Auth is configured, then behaves like
+    ``require_auth``.
+    """
+    if auth_configured():
+        require_auth(credentials)
+
+
+def validate_credentials(username: str, password: str) -> None:
+    """
+    Reject credentials that could never be used to sign in again.
+
+    FastAPI decodes Basic Auth headers as ASCII and splits them at the first
+    colon, and bcrypt accepts at most 72 bytes.
+    """
+    if not (username.isascii() and password.isascii()):
+        msg = "Username and password may only contain ASCII characters."
+        raise ValueError(msg)
+    if ":" in username:
+        msg = "Username must not contain a colon."
+        raise ValueError(msg)
+    if len(password) > 72:
+        msg = "Password must be at most 72 characters."
+        raise ValueError(msg)

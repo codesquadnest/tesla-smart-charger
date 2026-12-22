@@ -104,11 +104,16 @@ def _refresh(vehicle: VehicleConfig, generation: int) -> None:
         api = TeslaAPI(vehicle)
         data = api.get_vehicle_data()
         status.online = data.get("state") == "online"
-        charge = data.get("charge_state", {})
+        charge = data.get("charge_state") or {}
         status.chargingState = charge.get("charging_state")
         status.chargerActualCurrent = charge.get("charger_actual_current")
         status.batteryLevel = charge.get("battery_level")
         status.chargeLimitSoc = charge.get("charge_limit_soc")
+        status.chargeCurrentRequest = charge.get("charge_current_request")
+        status.minutesToFullCharge = charge.get("minutes_to_full_charge")
+        status.chargePortOpen = charge.get("charge_port_door_open")
+        climate = data.get("climate_state") or {}
+        status.climateOn = climate.get("is_climate_on")
     except HTTPException as exc:
         # 408 (asleep) is already logged at debug level in TeslaAPI._raise() —
         # re-logging it here at ERROR every 300s per offline vehicle would bury

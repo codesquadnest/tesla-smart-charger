@@ -22,6 +22,15 @@ tsc_logger = logger.get_logger()
 _session_lock = threading.Lock()
 _session_active = False
 
+_trigger_running = False
+_intended_amps: dict[str, float] = {}
+_applied_amps: dict[str, int] = {}
+_manual_in_flight: set[str] = set()
+
+
+class ManualAmpsRefusedError(Exception):
+    """Raised when a manual amp change would interfere with overload handling."""
+
 
 def is_session_active() -> bool:
     """Return whether an overload handling session is currently active."""
@@ -33,6 +42,93 @@ def _set_session(*, active: bool) -> None:
     global _session_active
     with _session_lock:
         _session_active = active
+
+
+def _begin_trigger() -> bool:
+    """Reserve the right to start a session; False when one runs or is starting."""
+    global _trigger_running, _intended_amps, _applied_amps
+    with _session_lock:
+        if _session_active or _trigger_running:
+            return False
+        _trigger_running = True
+        _intended_amps = {}
+        _applied_amps = {}
+        return True
+
+
+def _end_trigger(*, started: bool) -> None:
+    """Close the trigger, releasing the session if it did not start."""
+    global _trigger_running, _session_active
+    with _session_lock:
+        _trigger_running = False
+        if not started:
+            _session_active = False
+
+
+def _take_control(vehicle_id: str, intended: float, applied: int) -> int:
+    """
+    Mark the session active and record what it is about to do to a vehicle.
+
+    Called before the throttle command is sent.  A manual change that finishes
+    earlier is overridden by that command; one that finishes later finds
+    *applied* here and lowers the amps again itself.
+
+    Returns the amps to apply: *applied*, or less when a manual change that just
+    finished asked for less.
+    """
+    global _session_active
+    with _session_lock:
+        _session_active = True
+        if vehicle_id in _intended_amps:
+            applied = min(applied, int(_intended_amps[vehicle_id]))
+        _intended_amps.setdefault(vehicle_id, intended)
+        _applied_amps[vehicle_id] = applied
+        return applied
+
+
+def set_manual_amps(vehicle: VehicleConfig, amps: int) -> bool:
+    """
+    Set a vehicle's amps on behalf of a user, giving way to overload sessions.
+
+    Refused while a session is active.  A session never waits for a manual
+    change in flight, so when one took control meanwhile the amps are lowered
+    again here.  Returns False if a session's own value may have replaced
+    *amps*, in either direction.
+    """
+    with _session_lock:
+        if _session_active:
+            msg = (
+                "An overload session is controlling the charging amps; "
+                "try again once it ends"
+            )
+            raise ManualAmpsRefusedError(msg)
+        if vehicle.id in _manual_in_flight:
+            msg = "Another charging amps change is in progress for this vehicle"
+            raise ManualAmpsRefusedError(msg)
+        _manual_in_flight.add(vehicle.id)
+        # Whatever is found here afterwards was applied while this was in flight.
+        _applied_amps.pop(vehicle.id, None)
+    try:
+        api = TeslaAPI(vehicle)
+        api.set_charging_amps(amps)
+        with _session_lock:
+            if _session_active or _trigger_running:
+                _intended_amps[vehicle.id] = float(amps)
+            applied = _applied_amps.get(vehicle.id)
+            if applied is not None and amps < applied:
+                _applied_amps[vehicle.id] = amps
+        if applied is None or amps == applied:
+            return True
+        if amps < applied:
+            return False
+        try:
+            api.set_charge_amp_limit(applied)
+        except HTTPException:
+            tsc_logger.exception("Failed to lower amps again for %s", vehicle.id)
+        return False
+    finally:
+        with _session_lock:
+            _manual_in_flight.discard(vehicle.id)
 
 
 # ─── Database helpers ──────────────────────────────────────────────────────────
@@ -293,15 +389,27 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
     Returns ``(True, message)`` if a session was started,
     ``(False, reason)`` if it was not.
     """
-    if is_session_active():
-        return False, "overload handling session already active"
-
     if not app_config.vehicles:
         return False, "no vehicles configured"
 
+    if not _begin_trigger():
+        return False, "overload handling session already active"
+
+    started = False
+    try:
+        started = _start_session(app_config)
+    finally:
+        _end_trigger(started=started)
+
+    if not started:
+        return False, "no charging vehicle could be throttled"
+    return True, "overload handler session started"
+
+
+def _start_session(app_config: AppConfig) -> bool:
+    """Apply the initial downstep and spawn the handler; False if none was throttled."""
     cfg = app_config.system
     initial_applied = False
-    intended_limits: dict[str, float] = {}
 
     for vehicle in app_config.vehicles:
         if not vehicle.enabled:
@@ -318,10 +426,11 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
         ):
             # Capture the driver's requested limit while it's still visible in
             # the vehicle data — the downstep below overwrites it immediately.
-            intended_limits[vehicle.id] = _intended_amp_limit(data, vehicle)
+            intended = _intended_amp_limit(data, vehicle)
             current = float(data["charge_state"]["charger_actual_current"])
             new_limit = round(current * cfg.downStepPercentage)
             new_limit = max(int(vehicle.chargerMinAmps), new_limit)
+            new_limit = _take_control(vehicle.id, intended, new_limit)
             try:
                 api.set_charge_amp_limit(new_limit)
                 telemetry_cache.invalidate(vehicle.id)
@@ -330,16 +439,16 @@ def trigger_overload(app_config: AppConfig) -> tuple[bool, str]:
                 tsc_logger.exception("Initial downstep failed for %s", vehicle.id)
 
     if not initial_applied:
-        return False, "no vehicles are currently charging"
+        return False
 
     t = threading.Thread(
         target=handle_overload,
-        args=(app_config, intended_limits),
+        args=(app_config, _intended_amps),
         name="tsc_handle_overload_thread",
         daemon=True,
     )
     t.start()
-    return True, "overload handler session started"
+    return True
 
 
 # ─── Main overload handler ────────────────────────────────────────────────────
@@ -370,6 +479,32 @@ class _AdjustmentState:
     intended_amperage: dict[str, float] = field(default_factory=dict)
 
 
+def _rethrottle(app_config: AppConfig) -> None:
+    """Lower any vehicle whose requested amps rose above what was applied."""
+    for vehicle in app_config.vehicles:
+        applied = _applied_amps.get(vehicle.id)
+        if applied is None or not vehicle.enabled:
+            continue
+        api = TeslaAPI(vehicle)
+        try:
+            charge = api.get_vehicle_data().get("charge_state") or {}
+            requested = charge.get("charge_current_request")
+            if requested is None:
+                requested = charge.get("charger_actual_current")
+            if requested is None or float(requested) <= applied:
+                continue
+            tsc_logger.warning(
+                "Vehicle %s is back at %sA during an overload; lowering to %sA.",
+                vehicle.id,
+                requested,
+                applied,
+            )
+            api.set_charge_amp_limit(applied)
+            telemetry_cache.invalidate(vehicle.id)
+        except HTTPException:
+            tsc_logger.exception("Failed to throttle %s again", vehicle.id)
+
+
 def _run_stabilisation_phase(
     em_ctrl: EnergyMonitorController, app_config: AppConfig
 ) -> None:
@@ -379,10 +514,11 @@ def _run_stabilisation_phase(
     Requires _STABLE_READINGS_NEEDED consecutive in-limit readings before
     returning early — a single low reading could be a transient dip rather
     than genuine resolution, so any reading back above the limit resets the
-    streak. Runs for up to _STABILISATION_BASE_ITERATIONS x sleep_time, plus
-    a little slack so a bad reading near the end still leaves room to
-    confirm a streak. If the window elapses without one, falls through so
-    the main adjustment loop (which handles ramp-up) can take over.
+    streak and lowers any vehicle that rose above its throttled amps. Runs for
+    up to _STABILISATION_BASE_ITERATIONS x sleep_time, plus a little slack so a
+    bad reading near the end still leaves room to confirm a streak. If the
+    window elapses without one, falls through so the main adjustment loop (which
+    handles ramp-up) can take over.
     """
     cfg = app_config.system
     consecutive_ok = 0
@@ -402,6 +538,7 @@ def _run_stabilisation_phase(
                 return
         else:
             consecutive_ok = 0
+            _rethrottle(app_config)
     tsc_logger.info("Overload still present after stabilisation wait.")
 
 
@@ -553,7 +690,9 @@ def handle_overload(
         _run_stabilisation_phase(em_ctrl, app_config)
 
         # ── Supervised adjustment loop ───────────────────────────────────────
-        state = _AdjustmentState(intended_amperage=intended_limits or {})
+        state = _AdjustmentState(
+            intended_amperage={} if intended_limits is None else intended_limits
+        )
         session_start_ts = time.time()
 
         while True:
@@ -575,6 +714,12 @@ def handle_overload(
             if not charging:
                 tsc_logger.info("No vehicles actively charging — ending session.")
                 break
+
+            # A car that started charging after the trigger keeps its own request.
+            for vehicle, _, data in charging:
+                state.intended_amperage.setdefault(
+                    vehicle.id, _intended_amp_limit(data, vehicle)
+                )
 
             em_amps = _get_consumption(em_ctrl, app_config)
             if em_amps == 0.0:

@@ -2,11 +2,11 @@
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from tesla_smart_charger import logger, telemetry_cache
+from tesla_smart_charger import logger, security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.tesla_api import TeslaAPI
@@ -14,6 +14,10 @@ from tesla_smart_charger.tesla_api import TeslaAPI
 tsc_logger = logger.get_logger()
 
 router = APIRouter(prefix="/api/v1/vehicles", tags=["vehicles"])
+
+# A changed proxy URL would receive the vehicle's Tesla token, and a changed
+# amp range or enabled flag alters what overload handling may do.
+_guarded = [Depends(security.require_auth_if_configured)]
 
 _app_config: AppConfig | None = None
 
@@ -45,6 +49,7 @@ class VehicleUpdate(BaseModel):
     """Partial vehicle update — all fields optional."""
 
     name: str | None = None
+    vin: str | None = Field(default=None, pattern=r"^[A-HJ-NPR-Z0-9]{17}$")
     chargerMaxAmps: float | None = None
     chargerMinAmps: float | None = None
     priority: int | None = None
@@ -69,7 +74,7 @@ def list_vehicles() -> JSONResponse:
     return JSONResponse([_redact(v) for v in _app_config.vehicles], status_code=200)
 
 
-@router.post("")
+@router.post("", dependencies=_guarded)
 def add_vehicle(body: VehicleCreate) -> JSONResponse:
     """Add a new managed vehicle."""
     if _app_config is None:
@@ -90,7 +95,7 @@ def get_vehicle(vehicle_id: str) -> JSONResponse:
     return JSONResponse(_redact(vehicle), status_code=200)
 
 
-@router.patch("/{vehicle_id}")
+@router.patch("/{vehicle_id}", dependencies=_guarded)
 def patch_vehicle(vehicle_id: str, body: VehicleUpdate) -> JSONResponse:
     """Apply a partial update to a vehicle's configuration."""
     if _app_config is None:
@@ -109,7 +114,7 @@ def patch_vehicle(vehicle_id: str, body: VehicleUpdate) -> JSONResponse:
     return JSONResponse(_redact(updated), status_code=200)
 
 
-@router.delete("/{vehicle_id}")
+@router.delete("/{vehicle_id}", dependencies=_guarded)
 def delete_vehicle(vehicle_id: str) -> JSONResponse:
     """Remove a vehicle from the configuration."""
     if _app_config is None:

@@ -177,3 +177,48 @@ def test_schedule_refresh_dedupes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert telemetry_cache.schedule_refresh(vehicle) is True
     assert telemetry_cache.schedule_refresh(vehicle) is False
     assert len(started) == 1
+
+
+def test_refresh_maps_charging_and_climate_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extra charging and climate fields reach the cached status."""
+    vehicle = _vehicle()
+    monkeypatch.setattr(
+        telemetry_cache.TeslaAPI,
+        "get_vehicle_data",
+        lambda _self: {
+            "state": "online",
+            "charge_state": {
+                "charge_current_request": 16,
+                "minutes_to_full_charge": 165,
+                "charge_port_door_open": True,
+            },
+            "climate_state": {"is_climate_on": False},
+        },
+    )
+
+    telemetry_cache._refresh(vehicle, 0)
+
+    status = telemetry_cache._cache[vehicle.id][1]
+    assert status.chargeCurrentRequest == 16
+    assert status.minutesToFullCharge == 165
+    assert status.chargePortOpen is True
+    assert status.climateOn is False
+
+
+def test_refresh_tolerates_null_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Null telemetry sections leave the live fields unset."""
+    vehicle = _vehicle()
+    monkeypatch.setattr(
+        telemetry_cache.TeslaAPI,
+        "get_vehicle_data",
+        lambda _self: {"state": "online", "charge_state": None, "climate_state": None},
+    )
+
+    telemetry_cache._refresh(vehicle, 0)
+
+    status = telemetry_cache._cache[vehicle.id][1]
+    assert status.online is True
+    assert status.batteryLevel is None
+    assert status.climateOn is None

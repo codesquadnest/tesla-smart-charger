@@ -131,7 +131,7 @@ app.add_middleware(
 security.init(app_config)
 config_routes.init(app_config)
 vehicle_routes.init(app_config)
-command_routes.init(app_config)
+command_routes.init(app_config, _monitor_active)
 auth_routes.init(app_config)
 status_routes.init(app_config, _monitor_active, overload_handler.is_session_active)
 

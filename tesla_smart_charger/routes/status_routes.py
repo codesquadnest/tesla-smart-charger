@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from tesla_smart_charger import energy_sources, logger, security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.cron import em_cron
+from tesla_smart_charger.meter_health import overload_protection_active
 from tesla_smart_charger.models import SystemStatus
 
 tsc_logger = logger.get_logger()
@@ -65,5 +66,10 @@ def get_status() -> JSONResponse:
         energy=energy,
         configWarnings=_app_config.warnings,
         vehicles=vehicle_statuses,
+        overloadProtection=overload_protection_active(
+            monitor_active=bool(
+                _monitor_active() if callable(_monitor_active) else _monitor_active
+            )
+        ),
     )
     return JSONResponse(status.model_dump(), status_code=200)

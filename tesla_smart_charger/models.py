@@ -124,6 +124,10 @@ class VehicleStatus(BaseModel):
     chargerActualCurrent: float | None = None
     batteryLevel: int | None = None
     chargeLimitSoc: int | None = None
+    chargeCurrentRequest: int | None = None
+    minutesToFullCharge: int | None = None
+    chargePortOpen: bool | None = None
+    climateOn: bool | None = None
     # True while telemetry has never been fetched yet and a background
     # refresh is in flight — lets clients distinguish "still fetching"
     # from "checked and it's offline".
@@ -169,6 +173,8 @@ class SystemStatus(BaseModel):
     # Whether Basic Auth is configured. Vehicle command endpoints fail closed
     # without it, so the dashboard uses this to lock its controls and explain why.
     authEnabled: bool = False
+    # Whether the main meter is being read, so an overload would be noticed.
+    overloadProtection: bool = False
     currentConsumptionAmps: float | None = None
     homeMaxAmps: float
     region: str

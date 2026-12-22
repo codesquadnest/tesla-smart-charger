@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { vehiclesApi } from '@/api/vehicles'
+import { vehiclesApi, type VehicleControl } from '@/api/vehicles'
 import type { Vehicle } from '@/lib/types'
 
 export function useVehicles() {
@@ -93,6 +93,22 @@ export function useStopCharge(id: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => vehiclesApi.stopCharge(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['status'] }),
+  })
+}
+
+export function useSetChargeAmps(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (amps: number) => vehiclesApi.setChargeAmps(id, amps),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['status'] }),
+  })
+}
+
+export function useVehicleControl(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (control: VehicleControl) => vehiclesApi.sendControl(id, control),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['status'] }),
   })
 }

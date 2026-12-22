@@ -59,6 +59,10 @@ export interface VehicleStatus {
   chargerActualCurrent: number | null
   batteryLevel: number | null
   chargeLimitSoc: number | null
+  chargeCurrentRequest: number | null
+  minutesToFullCharge: number | null
+  chargePortOpen: boolean | null
+  climateOn: boolean | null
   // True while telemetry has never been fetched yet and a background
   // refresh is in flight on the backend.
   pending: boolean
@@ -98,6 +102,7 @@ export interface SystemStatus {
   // Whether Basic Auth is configured. Vehicle commands fail closed without it,
   // so the dashboard locks its controls and explains why when this is false.
   authEnabled: boolean
+  overloadProtection: boolean
   currentConsumptionAmps: number | null
   homeMaxAmps: number
   region: string

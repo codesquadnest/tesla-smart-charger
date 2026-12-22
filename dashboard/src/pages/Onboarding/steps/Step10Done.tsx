@@ -2,7 +2,10 @@ import { useState } from 'react'
 import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Alert } from '@/components/ui/Alert'
-import { Spinner } from '@/components/ui/Spinner'
+import { SignInForm } from '@/components/auth/SignInForm'
+import { useCommandAuth } from '@/hooks/useCommandAuth'
+import { useStatus } from '@/hooks/useStatus'
+import { signIn } from '@/lib/authStore'
 import { configApi } from '@/api/config'
 import { vehiclesApi } from '@/api/vehicles'
 import { authApi } from '@/api/auth'
@@ -17,6 +20,9 @@ interface Props {
 }
 
 export function Step10Done({ state, back, finish }: Props) {
+  const { data: status } = useStatus()
+  const signedIn = useCommandAuth()
+  const locked = Boolean(status?.authEnabled) && !signedIn
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
   const [error, setError] = useState('')
@@ -69,6 +75,7 @@ export function Step10Done({ state, back, finish }: Props) {
           username: state.authUsername,
           password: state.authPassword,
         })
+        signIn(state.authUsername, state.authPassword)
       }
 
       // 4. Everything succeeded — now mark onboarding complete.
@@ -107,13 +114,20 @@ export function Step10Done({ state, back, finish }: Props) {
             <Row label="Auth" value={state.authEnabled ? `Enabled (${state.authUsername})` : 'Disabled'} />
           </div>
 
+          {locked && !saving && (
+            <SignInForm
+              title="Sign in to finish setup"
+              text="Basic Auth is already set up, so saving vehicles requires those credentials."
+            />
+          )}
+
           {error && <Alert type="error">{error}</Alert>}
 
           <div className="flex gap-3">
             <Button variant="secondary" onClick={back}>
               Back
             </Button>
-            <Button onClick={applyConfig} loading={saving} className="flex-1">
+            <Button onClick={applyConfig} loading={saving} disabled={locked} className="flex-1">
               Apply &amp; Launch Dashboard
             </Button>
           </div>

@@ -14,6 +14,8 @@ import {
 } from '@/hooks/useVehicles'
 import { cn, formatAge } from '@/lib/utils'
 import type { VehicleStatus } from '@/lib/types'
+import { ChargingVisual } from './ChargingVisual'
+import { VehicleControls } from './VehicleControls'
 
 const CHARGE_LIMIT_MIN = 50
 const CHARGE_LIMIT_MAX = 100
@@ -30,6 +32,8 @@ interface Props {
    * just stops us offering buttons that are guaranteed to 401/403.
    */
   canCommand: boolean
+  overloadActive: boolean
+  overloadProtected: boolean
 }
 
 export function VehicleCard({
@@ -37,8 +41,13 @@ export function VehicleCard({
   now,
   dataUpdatedAt,
   canCommand,
+  overloadActive,
+  overloadProtected,
 }: Props) {
   const [editingLimit, setEditingLimit] = useState(false)
+
+  const [known, setKnown] = useState(v)
+  if (!v.pending && known !== v) setKnown(v)
 
   const refresh = useRefreshVehicle()
   const wake = useWakeVehicle()
@@ -68,10 +77,10 @@ export function VehicleCard({
 
   // Show start/stop charge buttons when vehicle is online and we have command access
   // Tesla charging_state values: Charging, Supercharging, Starting, Complete, Stopped, Disconnected, NoPower
-  const isCharging = ['Charging', 'Supercharging'].includes(v.chargingState ?? '')
-    || (v.chargerActualCurrent != null && v.chargerActualCurrent > 0)
-  const isStarting = v.chargingState === 'Starting'
-  const showChargeControls = canCommand && v.online === true && !v.pending && !isStarting
+  const isCharging = ['Charging', 'Supercharging'].includes(known.chargingState ?? '')
+    || (known.chargerActualCurrent != null && known.chargerActualCurrent > 0)
+  const isStarting = known.chargingState === 'Starting'
+  const showChargeControls = canCommand && known.online === true && !known.pending && !isStarting
 
   return (
     <Card>
@@ -82,6 +91,8 @@ export function VehicleCard({
         </div>
         {v.pending ? <Spinner size={16} /> : <OnlineBadge online={v.online} />}
       </div>
+
+      <ChargingVisual vehicle={v} />
 
       <div className="space-y-3">
         <div className="flex justify-between text-sm">
@@ -100,19 +111,6 @@ export function VehicleCard({
                 : '—'}
           </span>
         </div>
-        <div className="flex justify-between text-sm">
-          <span className="text-slate-500">Battery</span>
-          <span className="font-medium text-slate-900">
-            {v.pending ? 'Fetching…' : v.batteryLevel != null ? `${v.batteryLevel}%` : '—'}
-          </span>
-        </div>
-        <div className="flex justify-between text-sm">
-          <span className="text-slate-500">Charge limit</span>
-          <span className="font-medium text-slate-900">
-            {v.pending ? 'Fetching…' : v.chargeLimitSoc != null ? `${v.chargeLimitSoc}%` : '—'}
-          </span>
-        </div>
-
         {chargePct != null && (
           <div>
             <div className="flex justify-between text-xs text-slate-500 mb-1">
@@ -130,6 +128,14 @@ export function VehicleCard({
           </div>
         )}
       </div>
+
+      {canCommand && (
+        <VehicleControls
+          vehicle={v}
+          overloadActive={overloadActive}
+          overloadProtected={overloadProtected}
+        />
+      )}
 
       {canCommand && editingLimit && (
         <ChargeLimitForm

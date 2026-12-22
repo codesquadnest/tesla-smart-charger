@@ -2,6 +2,7 @@ import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
+import { passwordError, usernameError } from '@/lib/credentials'
 
 interface Props {
   state: WizardState
@@ -13,7 +14,10 @@ interface Props {
 export function Step9Security({ state, update, next, back }: Props) {
   const valid =
     !state.authEnabled ||
-    (state.authUsername.trim().length > 0 && state.authPassword.trim().length >= 8)
+    (state.authUsername.trim().length > 0 &&
+      state.authPassword.trim().length >= 8 &&
+      !usernameError(state.authUsername) &&
+      !passwordError(state.authPassword))
 
   return (
     <div className="space-y-6">
@@ -25,17 +29,17 @@ export function Step9Security({ state, update, next, back }: Props) {
       </div>
 
       <Alert type="warning" title="Vehicle controls require authentication">
-        Wake, charge limit and refresh change your car's physical state, so the
-        API refuses them unless Basic Auth is enabled. Leave it off and those
+        Charging, climate, lock and other controls change your car's physical
+        state, so the API refuses them unless Basic Auth is enabled. Leave it off and those
         controls stay locked in the dashboard — the energy monitor and automatic
         overload handling keep working either way. You can enable it later under
         Settings → Security.
       </Alert>
 
       <Alert type="info">
-        Basic Auth here only protects the wake / charge-limit / refresh
-        commands above — the dashboard and the rest of the API stay open to
-        anyone who can reach this port. Don't expose this app directly to the
+        Basic Auth here only protects the vehicle controls, changes to vehicles
+        and the credentials themselves — the dashboard and the rest of the API
+        stay open to anyone who can reach this port. Don't expose this app directly to the
         internet; put it behind a firewall, VPN, or a reverse proxy that adds
         its own authentication.
       </Alert>
@@ -60,6 +64,7 @@ export function Step9Security({ state, update, next, back }: Props) {
               info="HTTP Basic Auth username. Used to access the dashboard and API."
               value={state.authUsername}
               onChange={(e) => update({ authUsername: e.target.value.trim() })}
+              error={usernameError(state.authUsername)}
             />
             <Input
               label="Password"
@@ -72,7 +77,7 @@ export function Step9Security({ state, update, next, back }: Props) {
                 state.authPassword.trim().length > 0 &&
                 state.authPassword.trim().length < 8
                   ? 'Password must be at least 8 characters.'
-                  : undefined
+                  : passwordError(state.authPassword)
               }
             />
           </>
