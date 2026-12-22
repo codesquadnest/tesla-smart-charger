@@ -41,7 +41,7 @@ When the energy monitor cron detects consumption over `homeMaxAmps`, it calls
 `overload_handler` directly (no internal HTTP round-trip); the legacy `GET
 /overload` endpoint exists only for manual/back-compat triggering.
 
-**Layout**: sticky sidebar (`w-60`) + `<main>` with `overflow-y-auto`
+**Layout**: sticky sidebar (`w-60`, icons only at `w-16` below `md`) + `<main>` with `overflow-y-auto`
 (scrollable). Sidebar rendered first in DOM, main after.
 
 ## Critical context
@@ -106,6 +106,9 @@ Local full-stack dev without Docker: run the backend (`uv run tesla-smart-charge
 | `tesla_smart_charger/tesla_api.py` | Tesla API client (Fleet API + proxy) |
 | `tesla_smart_charger/handlers/overload_handler.py` | Overload detection + ramp-up/ramp-down logic |
 | `tesla_smart_charger/cron/em_cron.py` | Energy monitor polling cron |
+| `tesla_smart_charger/cron/energy_sources_cron.py` | Solar/battery polling, on its own thread so it can never delay `em_cron` |
+| `tesla_smart_charger/energy_sources.py` | Solar/battery readings + the `energy` snapshot in the status API |
+| `tesla_smart_charger/energy_config.py` | Device IP, channel and overlap validation |
 | `tesla_smart_charger/cron/token_cron.py` | OAuth token refresh cron |
 | `tesla_smart_charger/telemetry_cache.py` | Per-vehicle telemetry cache (TTLs, background refresh, generation-guarded invalidation). Reads return copies — the cached instance is shared with the refresh thread |
 | `tesla_smart_charger/routes/status_routes.py` | Status endpoint (reads the telemetry cache) |

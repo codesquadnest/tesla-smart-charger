@@ -10,6 +10,16 @@ export interface AuthConfig {
   username: string
 }
 
+export type EnergySourceType = 'shelly_em' | 'shelly_gen2_em1' | 'shelly_gen2_em'
+
+export interface EnergySourceConfig {
+  enabled: boolean
+  type: EnergySourceType
+  ip: string
+  channels: number[]
+  invert: boolean
+}
+
 /** System-wide configuration — GET/POST /api/v1/config. */
 export interface SystemConfig {
   homeMaxAmps: number
@@ -17,6 +27,9 @@ export interface SystemConfig {
   region: Region
   energyMonitorIp: string
   energyMonitorType: string
+  energyMonitorChannels: number[]
+  solarSource: EnergySourceConfig
+  batterySource: EnergySourceConfig
   sleepTimeSecs: number
   downStepPercentage: number
   upStepPercentage: number
@@ -57,6 +70,26 @@ export interface VehicleStatus {
   refreshing: boolean
 }
 
+export type PowerState = 'not_configured' | 'pending' | 'ok' | 'degraded' | 'stale' | 'unavailable'
+
+export interface PowerReading {
+  state: PowerState
+  watts: number | null
+  ageSecs: number | null
+  error: string | null
+}
+
+/**
+ * Watts around the home. Grid is positive when importing, solar when
+ * generating, battery when discharging. `home` is derived from the others.
+ */
+export interface EnergyStatus {
+  grid: PowerReading
+  solar: PowerReading
+  battery: PowerReading
+  home: PowerReading
+}
+
 /** Overall system status — GET /api/v1/status. */
 export interface SystemStatus {
   configured: boolean
@@ -69,6 +102,8 @@ export interface SystemStatus {
   homeMaxAmps: number
   region: string
   voltage: number
+  energy: EnergyStatus | null
+  configWarnings?: string[]
   vehicles: VehicleStatus[]
 }
 

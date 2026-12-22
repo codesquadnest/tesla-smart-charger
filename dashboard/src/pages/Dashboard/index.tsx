@@ -7,6 +7,9 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Zap, Thermometer, Activity, BatteryCharging } from 'lucide-react'
 import { VehicleCard } from './VehicleCard'
 import { CommandAccess } from './CommandAccess'
+import { ageEnergy } from '@/lib/energy'
+import { EnergyAlerts } from './EnergyAlerts'
+import { EnergyFlowCard } from './EnergyFlowCard'
 
 export default function DashboardPage() {
   const { data: status, isLoading, error, dataUpdatedAt } = useStatus()
@@ -34,14 +37,25 @@ export default function DashboardPage() {
 
   if (!status) return null
 
+  const secsSinceUpdate = Math.max(0, (now - dataUpdatedAt) / 1000)
+  const grid = status.energy && ageEnergy(status.energy, secsSinceUpdate).grid
+  const consumption = grid && grid.watts == null ? null : status.currentConsumptionAmps
+  const gridNote =
+    grid?.state === 'stale' ? ' · not updating' : grid?.state === 'degraded' ? ' · may read low' : ''
+  const hasSources =
+    status.energy != null &&
+    [status.energy.solar, status.energy.battery].some((r) => r.state !== 'not_configured')
+
   return (
-    <div className="p-8 space-y-8">
+    <div className="p-4 sm:p-8 space-y-8">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
         <p className="text-slate-500 text-sm mt-1">
           Live system state — each vehicle card shows when its data was last fetched
         </p>
       </div>
+
+      <EnergyAlerts status={status} secsSinceUpdate={secsSinceUpdate} />
 
       {/* Overload banner */}
       {status.overloadActive && (
@@ -53,17 +67,16 @@ export default function DashboardPage() {
       {/* Stats row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          label="Home consumption"
+          label={hasSources ? 'Grid draw' : 'Home consumption'}
           value={
-            status.currentConsumptionAmps != null
-              ? `${status.currentConsumptionAmps.toFixed(1)} A`
+            consumption != null
+              ? `${consumption.toFixed(1)} A`
               : '—'
           }
-          sub={`Max: ${status.homeMaxAmps} A`}
+          sub={`Max: ${status.homeMaxAmps} A${gridNote}`}
           icon={<Activity size={18} />}
           accent={
-            status.currentConsumptionAmps != null &&
-            status.currentConsumptionAmps > status.homeMaxAmps
+            consumption != null && consumption > status.homeMaxAmps
               ? 'red'
               : 'default'
           }
@@ -87,6 +100,15 @@ export default function DashboardPage() {
           icon={<BatteryCharging size={18} />}
         />
       </div>
+
+      {status.energy && (
+        <EnergyFlowCard
+          energy={status.energy}
+          vehicles={status.vehicles}
+          voltage={status.voltage}
+          secsSinceUpdate={secsSinceUpdate}
+        />
+      )}
 
       {/* Vehicle cards */}
       <div>

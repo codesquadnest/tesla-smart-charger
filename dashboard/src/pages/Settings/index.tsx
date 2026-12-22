@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { ChannelPicker, EnergySourcesSection } from './EnergySources'
+import { SaveRow } from './SaveRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { useConfig, useUpdateConfig } from '@/hooks/useConfig'
 import { toNum } from '@/lib/utils'
@@ -25,7 +27,7 @@ export default function SettingsPage() {
   if (!config) return null
 
   return (
-    <div className="p-8 space-y-8 max-w-2xl">
+    <div className="p-4 sm:p-8 space-y-8 max-w-2xl">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Settings</h1>
         <p className="text-slate-500 text-sm mt-1">System-wide configuration.</p>
@@ -33,6 +35,7 @@ export default function SettingsPage() {
 
       <SystemSection config={config} />
       <EnergyMonitorSection config={config} />
+      <EnergySourcesSection config={config} />
       <CircuitSection config={config} />
       <SecuritySection config={config} />
     </div>
@@ -107,14 +110,17 @@ function EnergyMonitorSection({ config }: { config: SystemConfig }) {
   const [form, setForm] = useState({
     energyMonitorType: config.energyMonitorType,
     energyMonitorIp: config.energyMonitorIp,
+    energyMonitorChannels: config.energyMonitorChannels,
   })
   const [saved, setSaved] = useState(false)
 
-  const save = async () => {
-    await update.mutateAsync(form)
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
-  }
+  const save = () =>
+    update.mutate(form, {
+      onSuccess: () => {
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+      },
+    })
 
   const emTypes = [{ value: 'shelly_em', label: 'Shelly EM' }]
 
@@ -134,6 +140,14 @@ function EnergyMonitorSection({ config }: { config: SystemConfig }) {
           info="IP address of the energy monitor device on the local network."
           value={form.energyMonitorIp}
           onChange={(e) => setForm((f) => ({ ...f, energyMonitorIp: e.target.value }))}
+        />
+      </div>
+      <div className="mt-4">
+        <ChannelPicker
+          label="Main meter channels"
+          hint="These channels are added together and drive overload protection. Untick any channel whose clamp is on a solar or battery circuit."
+          value={form.energyMonitorChannels}
+          onChange={(energyMonitorChannels) => setForm((f) => ({ ...f, energyMonitorChannels }))}
         />
       </div>
       <SaveRow saving={update.isPending} saved={saved} onSave={save} error={update.error} />
@@ -343,32 +357,5 @@ function SecuritySection({ config }: { config: SystemConfig }) {
         </div>
       )}
     </Card>
-  )
-}
-
-function SaveRow({
-  saving,
-  saved,
-  onSave,
-  error,
-}: {
-  saving: boolean
-  saved: boolean
-  onSave: () => void
-  error: unknown
-}) {
-  return (
-    <div className="flex items-center gap-4 mt-4">
-      <Button onClick={onSave} loading={saving} size="sm">
-        <Save size={14} />
-        Save
-      </Button>
-      {saved && <span className="text-sm text-green-600">Saved!</span>}
-      {Boolean(error) && (
-        <span className="text-sm text-red-600">
-          {error instanceof Error ? error.message : String(error)}
-        </span>
-      )}
-    </div>
   )
 }

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from tesla_smart_charger import logger, security, telemetry_cache
+from tesla_smart_charger import energy_sources, logger, security, telemetry_cache
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.cron import em_cron
 from tesla_smart_charger.models import SystemStatus
@@ -45,17 +45,25 @@ def get_status() -> JSONResponse:
         for v in _app_config.vehicles
     ]
 
+    monitor_active = _monitor_active() if callable(_monitor_active) else _monitor_active
+
+    energy = energy_sources.snapshot(
+        cfg, em_cron.LAST_READING, em_cron.LAST_ERROR, monitor_active=monitor_active
+    )
+
     status = SystemStatus(
         configured=cfg.configured,
-        monitorActive=_monitor_active()
-        if callable(_monitor_active)
-        else _monitor_active,
+        monitorActive=monitor_active,
         overloadActive=overload_active,
         authEnabled=security.auth_configured(),
-        currentConsumptionAmps=em_cron.LAST_CONSUMPTION_AMPS,
+        currentConsumptionAmps=em_cron.LAST_CONSUMPTION_AMPS
+        if energy.grid.watts is not None
+        else None,
         homeMaxAmps=cfg.homeMaxAmps,
         region=cfg.region.value,
         voltage=cfg.voltage,
+        energy=energy,
+        configWarnings=_app_config.warnings,
         vehicles=vehicle_statuses,
     )
     return JSONResponse(status.model_dump(), status_code=200)
