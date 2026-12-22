@@ -604,6 +604,12 @@ class OverloadTokenBody(BaseModel):
     currentToken: str | None = None
 
 
+class OverloadTokenDisableBody(OverloadTokenBody):
+    """Body for disabling the overload token, optionally only a given one."""
+
+    onlyToken: str | None = None
+
+
 class OverloadTokenActivateBody(OverloadTokenBody):
     """Body for activating a generated overload token."""
 
@@ -660,13 +666,21 @@ def activate_overload_token(
 
 @router.post("/api/v1/auth/overload-token/disable")
 def disable_overload_token(
-    body: OverloadTokenBody, credentials: Credentials
+    body: OverloadTokenDisableBody, credentials: Credentials
 ) -> JSONResponse:
-    """Open ``/overload`` again and forget the token."""
+    """
+    Open ``/overload`` again and forget the token.
+
+    With ``onlyToken``, nothing changes unless that token is the current one.
+    """
     global _pending_overload_hash
     with _overload_token_lock:
+        if body.onlyToken is not None and not security.overload_token_active(
+            body.onlyToken
+        ):
+            return JSONResponse({"changed": False}, status_code=200)
         security.authorise_security_change(credentials, body.currentToken)
         _app_config.update_system({"overloadAuth": {"enabled": False, "tokenHash": ""}})
         _pending_overload_hash = None
         tsc_logger.info("Overload token disabled.")
-    return JSONResponse({"enabled": False}, status_code=200)
+    return JSONResponse({"changed": True}, status_code=200)

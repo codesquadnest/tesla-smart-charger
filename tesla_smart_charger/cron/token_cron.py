@@ -53,7 +53,14 @@ def refresh_all_tokens(app_config: AppConfig) -> bool:
             all_ok = False
         else:
             access, refresh = result
-            app_config.update_vehicle_tokens(vehicle.id, access, refresh)
+            if not app_config.update_vehicle_tokens(vehicle, access, refresh):
+                tsc_logger.info(
+                    "Discarded refreshed token for vehicle %s (%s): it was removed "
+                    "or signed in again meanwhile.",
+                    vehicle.id,
+                    vehicle.name,
+                )
+                continue
             tsc_logger.info(
                 "Token refreshed for vehicle %s (%s).", vehicle.id, vehicle.name
             )

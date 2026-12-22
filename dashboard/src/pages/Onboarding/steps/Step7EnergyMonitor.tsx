@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input, Select } from '@/components/ui/Input'
@@ -26,24 +26,37 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState('')
   const { data: config } = useConfig()
+  const attempt = useRef(0)
 
   const canContinue = isValidHost(state.energyMonitorIp)
 
+  const cancelCheck = () => {
+    attempt.current += 1
+    setChecking(false)
+  }
+
+  const goBack = () => {
+    cancelCheck()
+    back()
+  }
+
   const change = (patch: Partial<WizardState>) => {
+    cancelCheck()
     setCheckError('')
     update(patch)
   }
 
   const checkAndContinue = async () => {
+    const started = ++attempt.current
     setChecking(true)
     setCheckError('')
     try {
       await configApi.validate(meterSettings(state))
-      next()
+      if (attempt.current === started) next()
     } catch (e: unknown) {
-      setCheckError(e instanceof Error ? e.message : 'Could not check these settings.')
+      if (attempt.current === started) setCheckError(e instanceof Error ? e.message : 'Could not check these settings.')
     } finally {
-      setChecking(false)
+      if (attempt.current === started) setChecking(false)
     }
   }
 
@@ -145,7 +158,7 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
       {checkError && <Alert type="error">{checkError}</Alert>}
 
       <div className="flex gap-3">
-        <Button variant="secondary" onClick={back}>
+        <Button variant="secondary" onClick={goBack}>
           Back
         </Button>
         <Button onClick={checkAndContinue} loading={checking} disabled={!canContinue} className="flex-1">

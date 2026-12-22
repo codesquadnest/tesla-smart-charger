@@ -4,20 +4,39 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 
 DEFAULT_LOG_FILE = "tesla-smart-charger.log"
 
 _REDACTIONS = (
     (re.compile(r"(/overload/?\?)[^\s\"']+", re.IGNORECASE), r"\1[redacted]"),
+    (
+        re.compile(r"('query_string': )b(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"),
+        r"\1[redacted]",
+    ),
     (re.compile(r"([?&]token=)[^&\s\"']+", re.IGNORECASE), r"\1[redacted]"),
 )
 
 
 def redact(text: str) -> str:
-    """Remove overload tokens sent as ``?token=`` from *text*."""
+    """
+    Remove overload tokens sent as ``?token=`` from *text*.
+
+    That includes the ``query_string`` of an ASGI scope, which uvicorn logs at
+    trace level.
+    """
     for pattern, replacement in _REDACTIONS:
         text = pattern.sub(replacement, text)
     return text
+
+
+def _redact_arg(arg: object) -> object:
+    """Return *arg*, or its redacted text when that would show a token."""
+    if arg is None or isinstance(arg, (int, float)):
+        return arg
+    text = str(arg)
+    redacted = redact(text)
+    return arg if redacted == text else redacted
 
 
 class RedactTokenFilter(logging.Filter):
@@ -27,10 +46,13 @@ class RedactTokenFilter(logging.Filter):
         """Rewrite the record in place and always keep it."""
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                redact(arg) if isinstance(arg, str) else arg for arg in record.args
-            )
+        if isinstance(record.args, Mapping):
+            # logging unpacks a single dict argument, so it may be meant for
+            # "%s" as a whole or for "%(name)s" fields.
+            record.msg = redact(record.getMessage())
+            record.args = ()
+        elif record.args:
+            record.args = tuple(_redact_arg(arg) for arg in record.args)
         return True
 
 

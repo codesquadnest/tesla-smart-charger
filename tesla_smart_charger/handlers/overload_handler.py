@@ -32,6 +32,16 @@ class ManualAmpsRefusedError(Exception):
     """Raised when a manual amp change would interfere with overload handling."""
 
 
+def _target(vehicle: VehicleConfig) -> str:
+    """
+    Identify the car behind a vehicle entry for the session's amp records.
+
+    An entry can be pointed at another car during a session, which must then not
+    inherit the first car's amps.
+    """
+    return f"{vehicle.id}|{vehicle.vin.strip().upper() or vehicle.teslaVehicleId}"
+
+
 def is_session_active() -> bool:
     """Return whether an overload handling session is currently active."""
     with _session_lock:
@@ -65,7 +75,7 @@ def _end_trigger(*, started: bool) -> None:
             _session_active = False
 
 
-def _take_control(vehicle_id: str, intended: float, applied: int) -> int:
+def _take_control(target: str, intended: float, applied: int) -> int:
     """
     Mark the session active and record what it is about to do to a vehicle.
 
@@ -79,10 +89,10 @@ def _take_control(vehicle_id: str, intended: float, applied: int) -> int:
     global _session_active
     with _session_lock:
         _session_active = True
-        if vehicle_id in _intended_amps:
-            applied = min(applied, int(_intended_amps[vehicle_id]))
-        _intended_amps.setdefault(vehicle_id, intended)
-        _applied_amps[vehicle_id] = applied
+        if target in _intended_amps:
+            applied = min(applied, int(_intended_amps[target]))
+        _intended_amps.setdefault(target, intended)
+        _applied_amps[target] = applied
         return applied
 
 
@@ -107,16 +117,16 @@ def set_manual_amps(vehicle: VehicleConfig, amps: int) -> bool:
             raise ManualAmpsRefusedError(msg)
         _manual_in_flight.add(vehicle.id)
         # Whatever is found here afterwards was applied while this was in flight.
-        _applied_amps.pop(vehicle.id, None)
+        _applied_amps.pop(_target(vehicle), None)
     try:
         api = TeslaAPI(vehicle)
         api.set_charging_amps(amps)
         with _session_lock:
             if _session_active or _trigger_running:
-                _intended_amps[vehicle.id] = float(amps)
-            applied = _applied_amps.get(vehicle.id)
+                _intended_amps[_target(vehicle)] = float(amps)
+            applied = _applied_amps.get(_target(vehicle))
             if applied is not None and amps < applied:
-                _applied_amps[vehicle.id] = amps
+                _applied_amps[_target(vehicle)] = amps
         if applied is None or amps == applied:
             return True
         if amps < applied:
@@ -243,7 +253,7 @@ def _ramp_up_ceiling(
     configured safety maximum.
     """
     configured_max = float(vehicle.chargerMaxAmps)
-    intended = intended_amperage.get(vehicle.id, configured_max)
+    intended = intended_amperage.get(_target(vehicle), configured_max)
     return min(intended, configured_max)
 
 
@@ -430,7 +440,7 @@ def _start_session(app_config: AppConfig) -> bool:
             current = float(data["charge_state"]["charger_actual_current"])
             new_limit = round(current * cfg.downStepPercentage)
             new_limit = max(int(vehicle.chargerMinAmps), new_limit)
-            new_limit = _take_control(vehicle.id, intended, new_limit)
+            new_limit = _take_control(_target(vehicle), intended, new_limit)
             try:
                 api.set_charge_amp_limit(new_limit)
                 telemetry_cache.invalidate(vehicle.id)
@@ -474,7 +484,7 @@ class _AdjustmentState:
     ramp_up: bool = False
     ramp_up_start: float = 0.0
     at_max_count: int = 0
-    # vehicle id → user's requested amp limit, captured before any reduction so
+    # _target(vehicle) → user's requested amp limit, captured before any reduction so
     # ramp-up can restore it without overshooting a manual app setting.
     intended_amperage: dict[str, float] = field(default_factory=dict)
 
@@ -482,7 +492,7 @@ class _AdjustmentState:
 def _rethrottle(app_config: AppConfig) -> None:
     """Lower any vehicle whose requested amps rose above what was applied."""
     for vehicle in app_config.vehicles:
-        applied = _applied_amps.get(vehicle.id)
+        applied = _applied_amps.get(_target(vehicle))
         if applied is None or not vehicle.enabled:
             continue
         api = TeslaAPI(vehicle)
@@ -718,7 +728,7 @@ def handle_overload(
             # A car that started charging after the trigger keeps its own request.
             for vehicle, _, data in charging:
                 state.intended_amperage.setdefault(
-                    vehicle.id, _intended_amp_limit(data, vehicle)
+                    _target(vehicle), _intended_amp_limit(data, vehicle)
                 )
 
             em_amps = _get_consumption(em_ctrl, app_config)

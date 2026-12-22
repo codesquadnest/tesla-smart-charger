@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from tesla_smart_charger import logger, security, telemetry_cache
-from tesla_smart_charger.app_config import AppConfig
+from tesla_smart_charger.app_config import AppConfig, DuplicateVinError
 from tesla_smart_charger.models import VehicleConfig
 from tesla_smart_charger.tesla_api import TeslaAPI
 
@@ -43,6 +43,7 @@ class VehicleCreate(BaseModel):
     chargerMinAmps: float = 6.0
     priority: int = 1
     enabled: bool = True
+    updateExisting: bool = False
 
 
 class VehicleUpdate(BaseModel):
@@ -76,11 +77,23 @@ def list_vehicles() -> JSONResponse:
 
 @router.post("", dependencies=_guarded)
 def add_vehicle(body: VehicleCreate) -> JSONResponse:
-    """Add a managed vehicle, or update the one that already has this VIN."""
+    """
+    Add a managed vehicle.
+
+    A VIN that already exists is refused with 409, or updated when
+    ``updateExisting`` is set.
+    """
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
-    vehicle = VehicleConfig(**body.model_dump(exclude_unset=True))
-    stored, added = _app_config.add_or_update_vehicle(vehicle)
+    vehicle = VehicleConfig(
+        **body.model_dump(exclude_unset=True, exclude={"updateExisting"})
+    )
+    try:
+        stored, added = _app_config.add_or_update_vehicle(
+            vehicle, update_existing=body.updateExisting
+        )
+    except DuplicateVinError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not added:
         telemetry_cache.invalidate(stored.id)
     return JSONResponse(_redact(stored), status_code=201 if added else 200)

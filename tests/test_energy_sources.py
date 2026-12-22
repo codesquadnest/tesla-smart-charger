@@ -274,7 +274,9 @@ def _run_session(
         patch.object(overload_handler, "_save_event"),
         patch(MAIN_GET, side_effect=_get),
     ):
-        overload_handler.handle_overload(app_cfg, {"a": 16})
+        overload_handler.handle_overload(
+            app_cfg, {overload_handler._target(app_cfg.vehicles[0]): 16}
+        )
     return commands, urls
 
 

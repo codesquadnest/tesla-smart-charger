@@ -268,6 +268,15 @@ one when you confirm it, and the old one stops working at that moment.
 - With Basic Auth off, you need the current token. You also need it to turn on
   Basic Auth, because the new credentials could then be used to replace it.
 
+### Going back to an older version
+
+Versions without this feature ignore the token, so `/overload` is open while one
+runs. They also delete the token from `config/system.json` the next time they save
+settings, and `/overload` then stays open after you upgrade again. Back up
+`config/` before you downgrade. After upgrading again, restore `overloadAuth` from
+the backup, or generate a new token and update every device that calls
+`/overload`.
+
 ### Lost overload token
 
 With Basic Auth on, sign in and generate a new one. With Basic Auth off:

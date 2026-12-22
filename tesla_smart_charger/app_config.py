@@ -83,6 +83,10 @@ def write_atomically(path: Path, data: object) -> None:
         path.write_text(content)
 
 
+class DuplicateVinError(ValueError):
+    """Raised when a vehicle to be added has the VIN of an existing one."""
+
+
 class AppConfig:
     """
     Application configuration manager.
@@ -260,18 +264,25 @@ class AppConfig:
         an unrelated save cannot turn a fallback into the configured value.
         """
         with self._lock:
-            self._config_dir.mkdir(parents=True, exist_ok=True)
-            write_atomically(
-                self._system_file, {**self._system.model_dump(), **self._rejected}
-            )
+            self._write_system(self._system, self._rejected)
+
+    def _write_system(self, system: SystemConfig, rejected: dict[str, Any]) -> None:
+        self._config_dir.mkdir(parents=True, exist_ok=True)
+        write_atomically(self._system_file, {**system.model_dump(), **rejected})
 
     def save_vehicles(self) -> None:
         """Persist vehicle list to vehicles.json."""
         with self._lock:
-            self._config_dir.mkdir(parents=True, exist_ok=True)
-            write_atomically(
-                self._vehicles_file, [v.model_dump() for v in self._vehicles]
-            )
+            self._write_vehicles(self._vehicles)
+
+    def _write_vehicles(self, vehicles: list[VehicleConfig]) -> None:
+        self._config_dir.mkdir(parents=True, exist_ok=True)
+        write_atomically(self._vehicles_file, [v.model_dump() for v in vehicles])
+
+    def _commit_vehicles(self, vehicles: list[VehicleConfig]) -> None:
+        """Save *vehicles*, and only use them once they are on disk."""
+        self._write_vehicles(vehicles)
+        self._vehicles = vehicles
 
     # ─── Vehicle CRUD ──────────────────────────────────────────────────────────
 
@@ -285,23 +296,23 @@ class AppConfig:
     def add_vehicle(self, vehicle: VehicleConfig) -> VehicleConfig:
         """Append *vehicle* to the vehicle list and persist it."""
         with self._lock:
-            self._vehicles.append(vehicle)
-            self.save_vehicles()
+            self._commit_vehicles([*self._vehicles, vehicle])
         return vehicle
 
     def add_or_update_vehicle(
-        self, vehicle: VehicleConfig
+        self, vehicle: VehicleConfig, *, update_existing: bool = False
     ) -> tuple[VehicleConfig, bool]:
         """
-        Add *vehicle*, or update the one that already has its VIN.
+        Add *vehicle*; its VIN must be new unless *update_existing* is set.
 
-        Repeating a request therefore cannot create a duplicate.  Only fields set
+        With *update_existing*, repeating a request is safe.  Only fields set
         on *vehicle* are changed.  The Tesla tokens only work with the client ID,
         proxy and region they were issued for, so without both new tokens all of
         these keep their stored values.
         Returns the stored vehicle and whether it was newly added.
         """
         vin = vehicle.vin.strip().upper()
+        vehicle = vehicle.model_copy(update={"vin": vin})
         with self._lock:
             existing = next(
                 (v for v in self._vehicles if vin and v.vin.strip().upper() == vin),
@@ -309,6 +320,12 @@ class AppConfig:
             )
             if existing is None:
                 return self.add_vehicle(vehicle), True
+            if not update_existing:
+                msg = (
+                    "A vehicle with this VIN already exists. Edit that one, or "
+                    "remove it first."
+                )
+                raise DuplicateVinError(msg)
             updates = vehicle.model_dump(exclude_unset=True, exclude={"id"})
             if not (vehicle.teslaAccessToken and vehicle.teslaRefreshToken):
                 for field in _TESLA_SIGN_IN_FIELDS:
@@ -320,32 +337,45 @@ class AppConfig:
     ) -> VehicleConfig | None:
         """Apply *updates* to the vehicle with *vehicle_id* and persist it."""
         with self._lock:
-            for i, v in enumerate(self._vehicles):
-                if v.id == vehicle_id:
-                    updated = v.model_copy(update=updates)
-                    self._vehicles[i] = updated
-                    self.save_vehicles()
-                    return updated
-        return None
+            current = self.get_vehicle(vehicle_id)
+            if current is None:
+                return None
+            updated = current.model_copy(update=updates)
+            self._commit_vehicles(
+                [updated if v is current else v for v in self._vehicles]
+            )
+            return updated
 
     def remove_vehicle(self, vehicle_id: str) -> bool:
         """Remove the vehicle with *vehicle_id*; return whether it was found."""
         with self._lock:
-            original_len = len(self._vehicles)
-            self._vehicles = [v for v in self._vehicles if v.id != vehicle_id]
-            if len(self._vehicles) < original_len:
-                self.save_vehicles()
-                return True
-        return False
+            remaining = [v for v in self._vehicles if v.id != vehicle_id]
+            if len(remaining) == len(self._vehicles):
+                return False
+            self._commit_vehicles(remaining)
+            return True
 
     def update_vehicle_tokens(
-        self, vehicle_id: str, access_token: str, refresh_token: str
-    ) -> None:
-        """Atomically update OAuth tokens for a specific vehicle."""
-        self.update_vehicle(
-            vehicle_id,
-            {"teslaAccessToken": access_token, "teslaRefreshToken": refresh_token},
-        )
+        self, refreshed: VehicleConfig, access_token: str, refresh_token: str
+    ) -> bool:
+        """
+        Store the tokens obtained by refreshing *refreshed*.
+
+        Returns False, changing nothing, if the vehicle was removed or signed in
+        again meanwhile: these tokens belong to the earlier sign-in.
+        """
+        with self._lock:
+            current = self.get_vehicle(refreshed.id)
+            if current is None or (
+                current.teslaRefreshToken,
+                current.teslaClientId,
+            ) != (refreshed.teslaRefreshToken, refreshed.teslaClientId):
+                return False
+            self.update_vehicle(
+                refreshed.id,
+                {"teslaAccessToken": access_token, "teslaRefreshToken": refresh_token},
+            )
+            return True
 
     # ─── System helpers ────────────────────────────────────────────────────────
 
@@ -353,26 +383,21 @@ class AppConfig:
         """
         Merge *updates* into the system config and persist.
 
-        If saving fails, the previous config stays in effect.
+        Readers see the new config only once it is on disk, so a failed save
+        never takes effect, not even briefly.
         """
         with self._lock:
-            previous = self._system
-            rejected = dict(self._rejected)
-            current = previous.model_dump()
+            current = self._system.model_dump()
             # Handle nested auth updates
             if "auth" in updates and isinstance(updates["auth"], dict):
                 current["auth"].update(updates.pop("auth"))
             current.update(updates)
-            self._system = SystemConfig(**current)
-            for field in updates:
-                self._rejected.pop(field, None)
-            try:
-                self.save_system()
-            except OSError:
-                self._system = previous
-                self._rejected = rejected
-                raise
-            return self._system
+            system = SystemConfig(**current)
+            rejected = {k: v for k, v in self._rejected.items() if k not in updates}
+            self._write_system(system, rejected)
+            self._system = system
+            self._rejected = rejected
+            return system
 
     def mark_configured(self) -> None:
         """Mark the setup as completed (called after onboarding wizard finishes)."""

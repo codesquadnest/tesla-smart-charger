@@ -98,7 +98,7 @@ export function Step10Done({ state, back, finish }: Props) {
       // 2. Add each selected vehicle. The backend updates a VIN it already has,
       //    so applying again cannot create duplicates.
       for (const [idx, v] of state.selectedTeslaVehicles.entries()) {
-        await vehiclesApi.add({
+        await vehiclesApi.addOrUpdate({
           name: findStored(stored, v.vin)?.name || v.display_name,
           vin: v.vin,
           teslaVehicleId: v.vin,
@@ -142,8 +142,7 @@ export function Step10Done({ state, back, finish }: Props) {
 
   const finishWithoutToken = (token: string) =>
     run(async () => {
-      const { overloadAuth } = await configApi.get()
-      if (overloadAuth.enabled) await authApi.disableOverloadToken(token)
+      await authApi.discardOverloadToken(token)
       await complete()
     })
 
@@ -259,7 +258,7 @@ export function Step10Done({ state, back, finish }: Props) {
           )}
 
           <div className="flex gap-3">
-            <Button variant="secondary" onClick={back}>
+            <Button variant="secondary" onClick={back} disabled={saving}>
               Back
             </Button>
             <Button onClick={applyConfig} loading={saving} disabled={locked || (needsCurrentToken && !currentToken.trim())} className="flex-1">

@@ -259,6 +259,29 @@ def test_changes_need_the_current_token_without_basic_auth(
     assert main.app_config.system.overloadAuth == OverloadAuthConfig()
 
 
+@pytest.mark.parametrize("basic", [False, True])
+def test_discarding_a_token_leaves_another_one_active(
+    client: TestClient, *, basic: bool
+) -> None:
+    """The wizard can only turn off its own token, not one activated elsewhere."""
+    auth = OWNER if basic else None
+    if basic:
+        assert _enable_basic(client) == 200
+    other = _enable(client, auth=auth)
+
+    def _discard(token: str) -> bool:
+        body = {"currentToken": token, "onlyToken": token}
+        r = client.post(f"{BASE}/disable", json=body, auth=auth)
+        assert r.status_code == 200
+        return r.json()["changed"]
+
+    assert _discard("the-wizards-token") is False
+    assert client.get("/overload").status_code == 401
+    assert _works(client, other)
+    assert _discard(other) is True
+    assert client.get("/overload").status_code == 200
+
+
 def test_failed_save_changes_nothing(
     client: TestClient, main: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -266,12 +289,12 @@ def test_failed_save_changes_nothing(
     old = _enable(client)
     new = client.post(BASE, json={"currentToken": old}).json()["token"]
 
-    def _fail() -> None:
+    def _fail(*_args: object) -> None:
         msg = "disk full"
         raise OSError(msg)
 
     with monkeypatch.context() as patch:
-        patch.setattr(main.app_config, "save_system", _fail)
+        patch.setattr(main.app_config, "_write_system", _fail)
         with pytest.raises(OSError, match="disk full"):
             client.post(f"{BASE}/activate", json={"currentToken": old, "token": new})
 
@@ -376,7 +399,8 @@ def test_adding_a_vin_twice_updates_the_vehicle(
         "/api/v1/vehicles",
         json={
             **VEHICLE,
-            "vin": VEHICLE["vin"].lower(),
+            "vin": f" {VEHICLE['vin'].lower()} ",
+            "updateExisting": True,
             "chargerMaxAmps": 16,
             **sign_in,
             "teslaClientId": "other-client",
@@ -388,6 +412,7 @@ def test_adding_a_vin_twice_updates_the_vehicle(
     assert again.status_code == 200
     [vehicle] = main.app_config.vehicles
     assert vehicle.id == first.json()["id"]
+    assert vehicle.vin == VEHICLE["vin"]
     assert vehicle.chargerMaxAmps == 16
     assert (
         vehicle.teslaAccessToken,
@@ -401,6 +426,21 @@ def test_adding_a_vin_twice_updates_the_vehicle(
         else ("access", "refresh", "client", "https://proxy", "eu")
     )
     assert vehicle.enabled is False
+
+
+def test_adding_an_existing_vin_is_refused_by_default(
+    client: TestClient, main: ModuleType
+) -> None:
+    """Adding never edits a vehicle unless the caller asked for that."""
+    client.post("/api/v1/vehicles", json={**VEHICLE, "vin": f" {VEHICLE['vin']} "})
+    before = main.app_config.vehicles[0]
+    assert before.vin == VEHICLE["vin"]
+
+    r = client.post("/api/v1/vehicles", json={**VEHICLE, "name": "Other"})
+
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    assert main.app_config.vehicles == [before]
 
 
 def test_vehicles_without_a_vin_are_never_merged(
@@ -419,10 +459,13 @@ def test_vehicles_without_a_vin_are_never_merged(
 @pytest.fixture
 def server(main: ModuleType) -> Iterator[tuple[str, io.StringIO]]:
     """Run the app in a real uvicorn server and capture its and the app's logs."""
-    config = uvicorn.Config(main.app, host="127.0.0.1", port=0, lifespan="off")
+    config = uvicorn.Config(
+        main.app, host="127.0.0.1", port=0, lifespan="off", log_level="trace"
+    )
     output = io.StringIO()
     handler = logging.StreamHandler(output)
-    loggers = [logging.getLogger("uvicorn.access"), logger.get_logger()]
+    names = ("uvicorn.access", "uvicorn.error", "uvicorn.asgi")
+    loggers = [logging.getLogger(name) for name in names] + [logger.get_logger()]
     for target in loggers:
         target.addHandler(handler)
     instance = uvicorn.Server(config)
@@ -437,6 +480,8 @@ def server(main: ModuleType) -> Iterator[tuple[str, io.StringIO]]:
     thread.join(10)
     for target in loggers:
         target.removeHandler(handler)
+    for name in names:
+        logging.getLogger(name).setLevel(logging.NOTSET)
 
 
 @pytest.mark.parametrize("key", ["token", "a=1&token", "%74oken", "TOKEN"])
@@ -454,7 +499,23 @@ def test_token_is_redacted_from_the_server_log(
     while "GET /overload" not in output.getvalue() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert "GET /overload?[redacted]" in output.getvalue()
+    assert "'query_string': [redacted]" in output.getvalue()
     assert "s3cret" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "query", [b"token=s3cret", b"a='&token=s3cret", b"a='\"&token=s3cret"]
+)
+def test_token_is_redacted_from_structured_arguments(query: bytes) -> None:
+    """A logged scope is redacted however it is passed, and never modified."""
+    scope = {"path": "/overload", "query_string": query}
+    for args in [(scope,), ([scope], 1), (ValueError("/overload?token=s3cret"),)]:
+        message = " ".join(["%s"] * len(args))
+        record = logging.LogRecord("x", logging.INFO, "", 0, message, args, None)
+        assert logger.RedactTokenFilter().filter(record)
+        assert "s3cret" not in record.getMessage()
+        assert "/overload" in record.getMessage()
+    assert scope["query_string"] == query
 
 
 def test_token_is_redacted_from_the_app_log() -> None:

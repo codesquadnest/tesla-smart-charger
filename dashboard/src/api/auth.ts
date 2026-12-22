@@ -53,7 +53,13 @@ export const authApi = {
     }),
 
   disableOverloadToken: (currentToken?: string) =>
-    api.post<{ enabled: boolean }>('/api/v1/auth/overload-token/disable', { currentToken }),
+    api.post<{ changed: boolean }>('/api/v1/auth/overload-token/disable', { currentToken }),
+
+  discardOverloadToken: (token: string) =>
+    api.post<{ changed: boolean }>('/api/v1/auth/overload-token/disable', {
+      currentToken: token,
+      onlyToken: token,
+    }),
 
   verify: (username: string, password: string) =>
     api.post<{ valid: boolean }>('/api/v1/auth/verify', { username, password }),
