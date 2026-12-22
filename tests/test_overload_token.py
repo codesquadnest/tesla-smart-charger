@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from tesla_smart_charger import logger, security
 from tesla_smart_charger.app_config import AppConfig
-from tesla_smart_charger.models import OverloadAuthConfig
+from tesla_smart_charger.models import OverloadAuthConfig, VehicleConfig
 from tesla_smart_charger.routes import (
     auth_routes,
     config_routes,
@@ -350,6 +350,7 @@ def test_concurrent_config_saves_keep_the_token(
     def _save() -> None:
         while not stop.is_set():
             main.app_config.update_system({"homeMaxAmps": 20.0})
+            stop.wait(0.001)
 
     writer = threading.Thread(target=_save)
     writer.start()
@@ -544,3 +545,28 @@ def test_unencodable_current_token_is_refused(client: TestClient, action: str) -
         headers={"Content-Type": "application/json"},
     )
     assert r.status_code == 403
+
+
+def test_refreshed_tokens_survive_a_failed_save(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk must not strand the car on spent Tesla tokens."""
+    config = main.app_config
+    vehicle = config.add_vehicle(
+        VehicleConfig(
+            vin="5YJTEST0000000099", teslaAccessToken="a0", teslaRefreshToken="r0"
+        )
+    )
+
+    def _full_disk(_vehicles: list) -> None:
+        msg = "disk full"
+        raise OSError(msg)
+
+    monkeypatch.setattr(config, "_write_vehicles", _full_disk)
+
+    with pytest.raises(OSError, match="disk full"):
+        config.update_vehicle_tokens(vehicle, "a1", "r1")
+
+    stored = config.get_vehicle(vehicle.id)
+    assert (stored.teslaAccessToken, stored.teslaRefreshToken) == ("a1", "r1")
+

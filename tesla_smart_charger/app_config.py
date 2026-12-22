@@ -363,6 +363,9 @@ class AppConfig:
 
         Returns False, changing nothing, if the vehicle was removed or signed in
         again meanwhile: these tokens belong to the earlier sign-in.
+
+        If the save fails the tokens are still used from memory, because the old
+        ones may already be spent, and the error is raised.
         """
         with self._lock:
             current = self.get_vehicle(refreshed.id)
@@ -371,10 +374,18 @@ class AppConfig:
                 current.teslaClientId,
             ) != (refreshed.teslaRefreshToken, refreshed.teslaClientId):
                 return False
-            self.update_vehicle(
-                refreshed.id,
-                {"teslaAccessToken": access_token, "teslaRefreshToken": refresh_token},
+            updated = current.model_copy(
+                update={
+                    "teslaAccessToken": access_token,
+                    "teslaRefreshToken": refresh_token,
+                }
             )
+            vehicles = [updated if v is current else v for v in self._vehicles]
+            try:
+                self._commit_vehicles(vehicles)
+            except OSError:
+                self._vehicles = vehicles
+                raise
             return True
 
     # ─── System helpers ────────────────────────────────────────────────────────

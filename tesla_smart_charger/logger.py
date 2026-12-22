@@ -44,6 +44,14 @@ class RedactTokenFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Rewrite the record in place and always keep it."""
+        try:
+            self._redact_record(record)
+        except Exception:  # noqa: BLE001
+            record.msg = "Log record dropped: it could not be checked for tokens"
+            record.args = ()
+        return True
+
+    def _redact_record(self, record: logging.LogRecord) -> None:
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
         if isinstance(record.args, Mapping):
@@ -53,7 +61,6 @@ class RedactTokenFilter(logging.Filter):
             record.args = ()
         elif record.args:
             record.args = tuple(_redact_arg(arg) for arg in record.args)
-        return True
 
 
 def redact_server_logs() -> None:
