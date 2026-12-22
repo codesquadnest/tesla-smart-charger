@@ -6,6 +6,7 @@ Supports schema migration to add the vehicle_id column introduced in v2.
 """
 
 import sqlite3
+from pathlib import Path
 
 from tesla_smart_charger import logger
 from tesla_smart_charger.controllers.db_controller import DatabaseController
@@ -30,6 +31,7 @@ class SqliteDatabaseController(DatabaseController):
             tsc_logger.warning("Database connection already initialised.")
             return
         try:
+            Path(self.file_path).parent.mkdir(parents=True, exist_ok=True)
             self.connection = sqlite3.connect(self.file_path)
             self.connection.row_factory = sqlite3.Row  # named-column access
             self.cursor = self.connection.cursor()

@@ -60,6 +60,10 @@ volumes:
 
 ### Step 4 — Rebuild and start
 
+If the old container still exists and holds overload history, copy it out first
+(see [Updating an existing install](quick-start.md#updating-an-existing-install)),
+because rebuilding erases it.
+
 ```bash
 docker compose up --build -d
 ```

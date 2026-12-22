@@ -123,6 +123,23 @@ The dashboard is served at `http://<server-ip>:8000`.
 
 ### Updating an existing install
 
+**Coming from a version that kept the overload history inside the container?**
+Copy it out before running any `docker compose up`, which recreates the
+container and erases it:
+
+```bash
+mkdir -p data
+sudo docker compose cp tesla-smart-charger:/app/tesla_smart_charger.db data/
+ls -l data/tesla_smart_charger.db
+```
+
+Do not continue until the last command shows the file, unless the copy reported
+that the container has no such file (there is no history yet). Skip these steps
+if `data/tesla_smart_charger.db` already exists, because the copy would
+overwrite it.
+
+Then update:
+
 ```bash
 git pull
 docker compose up -d --build
@@ -132,8 +149,8 @@ docker compose up -d --build
 the React dashboard is compiled *into* the app image, so `docker compose up -d`
 on its own keeps serving the old bundle.
 
-Your `config/`, `data/` and `certs/` directories carry over untouched — no
-migration step. After updating, note that the new manual
+Your `config/`, `data/` and `certs/` directories carry over untouched. After
+updating, note that the new manual
 [vehicle controls](#vehicle-controls) stay locked until you enable Basic Auth.
 
 ---
