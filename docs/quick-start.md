@@ -132,6 +132,16 @@ docker compose up -d --build
 the React dashboard is compiled *into* the app image, so `docker compose up -d`
 on its own keeps serving the old bundle.
 
+Older versions kept the overload history inside the container. If yours did,
+copy it into `data/` **before** rebuilding, or it is lost:
+
+```bash
+docker compose cp tesla-smart-charger:/app/tesla_smart_charger.db data/
+```
+
+Skip this if the file does not exist. Do not run it on an install that already
+keeps its history in `data/`: a leftover older file could overwrite it.
+
 Your `config/`, `data/` and `certs/` directories carry over untouched — no
 migration step. After updating, note that the new manual
 [vehicle controls](#vehicle-controls) stay locked until you enable Basic Auth.

@@ -86,7 +86,8 @@ EM_CONTROLLER_STATE_UNDERLOAD = "UNDERLOAD"
 # ─── Database ──────────────────────────────────────────────────────────────────
 
 DB_NAME = "tesla_smart_charger"
-DB_FILE_PATH = "tesla_smart_charger.db"
+DATA_DIR = os.getenv("TESLA_DATA_DIR", ".")
+DB_FILE_PATH = str(Path(DATA_DIR) / "tesla_smart_charger.db")
 DB_TYPE = "sqlite"
 DB_HOST = "localhost"
 DB_PORT = "5432"

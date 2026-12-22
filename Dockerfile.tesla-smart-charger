@@ -42,6 +42,7 @@ FROM python:3.13-slim
 ENV TZ=Europe/Lisbon
 ENV API_PORT=8000
 ENV TESLA_CERTS_DIR=/app/certs
+ENV TESLA_DATA_DIR=/app/data
 
 WORKDIR /app
 
