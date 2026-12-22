@@ -10,6 +10,12 @@ export interface AuthConfig {
   username: string
 }
 
+/** Token check for GET /overload. The token itself is never returned. */
+export interface OverloadAuthConfig {
+  enabled: boolean
+  tokenSet: boolean
+}
+
 export type EnergySourceType = 'shelly_em' | 'shelly_gen2_em1' | 'shelly_gen2_em'
 
 export interface EnergySourceConfig {
@@ -39,6 +45,7 @@ export interface SystemConfig {
   apiPort: number
   corsOrigins: string[]
   auth: AuthConfig
+  overloadAuth: OverloadAuthConfig
   configured: boolean
 }
 

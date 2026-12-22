@@ -269,10 +269,7 @@ function AddVehicleForm({ onClose }: { onClose: () => void }) {
     priority: 1,
   })
 
-  const save = async () => {
-    await add.mutateAsync(form)
-    onClose()
-  }
+  const save = () => add.mutate(form, { onSuccess: onClose })
 
   return (
     <Card className="border-brand-200 bg-brand-50/30">

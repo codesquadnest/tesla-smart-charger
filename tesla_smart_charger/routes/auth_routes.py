@@ -8,6 +8,9 @@ GET  /auth/callback     — Receive the code from Tesla, exchange for tokens.
 GET  /auth/vehicles     — List Tesla vehicles accessible with in-flight tokens.
 POST /api/v1/auth/setup — Configure (or disable) HTTP Basic Auth.
 POST /api/v1/auth/verify — Verify a password against the stored hash.
+POST /api/v1/auth/overload-token          — Generate a token, not yet active.
+POST /api/v1/auth/overload-token/activate — Start requiring that token.
+POST /api/v1/auth/overload-token/disable  — Stop requiring a token.
 """
 
 import base64
@@ -24,6 +27,7 @@ from typing import Annotated, Any
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasicCredentials
 from pydantic import BaseModel
 
 from tesla_smart_charger import constants, logger, security
@@ -35,6 +39,8 @@ from tesla_smart_charger.tesla_api import TeslaAPI
 tsc_logger = logger.get_logger()
 
 router = APIRouter(tags=["auth"])
+
+Credentials = Annotated[HTTPBasicCredentials | None, Depends(security.basic)]
 
 _app_config: AppConfig | None = None
 
@@ -51,6 +57,11 @@ _oauth_results: dict[str, dict[str, Any]] = {}
 _oauth_results_lock = threading.Lock()
 RESULT_TTL = 300  # 5 minutes
 
+# Hash of the last generated overload token, waiting to be activated.
+# The lock also makes each authorisation check and its write one step.
+_pending_overload_hash: str | None = None
+_overload_token_lock = threading.Lock()
+
 # Schemes allowed for the user-supplied tesla-http-proxy URL. Anything else
 # (file:, gopher:, etc.) is rejected to limit SSRF surface.
 _ALLOWED_PROXY_SCHEMES = ("http", "https")
@@ -66,8 +77,9 @@ _ALLOWED_TOKEN_ISSUERS = (
 
 def init(app_config: AppConfig) -> None:
     """Inject the shared AppConfig instance used by this router."""
-    global _app_config
+    global _app_config, _pending_overload_hash
     _app_config = app_config
+    _pending_overload_hash = None
 
 
 def _validate_proxy_url(proxy_url: str) -> None:
@@ -508,6 +520,7 @@ class AuthSetupBody(BaseModel):
     enabled: bool
     username: str | None = None
     password: str | None = None
+    currentOverloadToken: str | None = None
 
 
 class AuthVerifyBody(BaseModel):
@@ -517,18 +530,18 @@ class AuthVerifyBody(BaseModel):
     password: str
 
 
-@router.post(
-    "/api/v1/auth/setup",
-    dependencies=[Depends(security.require_auth_if_configured)],
-)
-def setup_auth(body: AuthSetupBody) -> JSONResponse:
+@router.post("/api/v1/auth/setup")
+def setup_auth(body: AuthSetupBody, credentials: Credentials) -> JSONResponse:
     """
     Enable or disable HTTP Basic Auth and optionally set credentials.
 
     Open for first-time setup; afterwards the current credentials are required.
+    If only an overload token is in place, first-time setup needs that token,
+    since whoever sets the credentials can then replace it.
     """
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
+    security.authorise_security_change(credentials, body.currentOverloadToken)
 
     updates: dict[str, Any] = {"auth": {"enabled": body.enabled}}
 
@@ -548,7 +561,9 @@ def setup_auth(body: AuthSetupBody) -> JSONResponse:
         updates["auth"]["username"] = ""
         updates["auth"]["passwordHash"] = ""
 
-    _app_config.update_system(updates)
+    with _overload_token_lock:
+        security.authorise_security_change(credentials, body.currentOverloadToken)
+        _app_config.update_system(updates)
     return JSONResponse({"message": "Auth configuration updated."}, status_code=200)
 
 
@@ -578,3 +593,94 @@ def verify_auth(body: AuthVerifyBody) -> JSONResponse:
             ),
         ) from exc
     return JSONResponse({"valid": True}, status_code=200)
+
+
+# ─── Overload token management ─────────────────────────────────────────────────
+
+
+class OverloadTokenBody(BaseModel):
+    """Body for generating or disabling the overload token."""
+
+    currentToken: str | None = None
+
+
+class OverloadTokenDisableBody(OverloadTokenBody):
+    """Body for disabling the overload token, optionally only a given one."""
+
+    onlyToken: str | None = None
+
+
+class OverloadTokenActivateBody(OverloadTokenBody):
+    """Body for activating a generated overload token."""
+
+    token: str
+
+
+@router.post("/api/v1/auth/overload-token")
+def generate_overload_token(
+    body: OverloadTokenBody, credentials: Credentials
+) -> JSONResponse:
+    """
+    Return a new token once.  It has no effect until it is activated.
+
+    If the response is lost or never read, the current setup therefore keeps
+    working.
+    """
+    global _pending_overload_hash
+    with _overload_token_lock:
+        security.authorise_security_change(credentials, body.currentToken)
+        token = secrets.token_urlsafe(32)
+        _pending_overload_hash = security.hash_token(token)
+    return JSONResponse(
+        {"token": token}, status_code=200, headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post("/api/v1/auth/overload-token/activate")
+def activate_overload_token(
+    body: OverloadTokenActivateBody, credentials: Credentials
+) -> JSONResponse:
+    """Require the generated token from now on, replacing any earlier one."""
+    global _pending_overload_hash
+    with _overload_token_lock:
+        already_active = security.overload_token_active(body.token)
+        security.authorise_security_change(
+            credentials, body.token if already_active else body.currentToken
+        )
+        if not already_active:
+            token_hash = security.hash_token(body.token)
+            if _pending_overload_hash is None or not secrets.compare_digest(
+                token_hash, _pending_overload_hash
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This token can no longer be activated. Generate a new one.",
+                )
+            _app_config.update_system(
+                {"overloadAuth": {"enabled": True, "tokenHash": token_hash}}
+            )
+            _pending_overload_hash = None
+            tsc_logger.info("Overload token activated.")
+    return JSONResponse({"enabled": True}, status_code=200)
+
+
+@router.post("/api/v1/auth/overload-token/disable")
+def disable_overload_token(
+    body: OverloadTokenDisableBody, credentials: Credentials
+) -> JSONResponse:
+    """
+    Open ``/overload`` again and forget the token.
+
+    With ``onlyToken``, nothing changes unless that token is the current one.
+    """
+    global _pending_overload_hash
+    with _overload_token_lock:
+        if body.onlyToken is not None and not security.overload_token_active(
+            body.onlyToken
+        ):
+            return JSONResponse({"changed": False}, status_code=200)
+        security.authorise_security_change(credentials, body.currentToken)
+        _app_config.update_system({"overloadAuth": {"enabled": False, "tokenHash": ""}})
+        _pending_overload_hash = None
+        tsc_logger.info("Overload token disabled.")
+    return JSONResponse({"changed": True}, status_code=200)

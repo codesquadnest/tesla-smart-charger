@@ -58,6 +58,18 @@ class AuthConfig(BaseModel):
     passwordHash: str = ""  # bcrypt hash, empty means no auth
 
 
+class OverloadAuthConfig(BaseModel):
+    """
+    Optional token check for ``GET /overload``.
+
+    Only the SHA-256 of the token is stored.  Enabled without a usable hash means
+    every call is refused.
+    """
+
+    enabled: bool = False
+    tokenHash: str = ""
+
+
 class VehicleConfig(BaseModel):
     """Configuration and credentials for a single managed Tesla vehicle."""
 
@@ -100,6 +112,7 @@ class SystemConfig(BaseModel):
     apiPort: int = 8000
     corsOrigins: list[str] = Field(default_factory=lambda: ["*"])
     auth: AuthConfig = Field(default_factory=AuthConfig)
+    overloadAuth: OverloadAuthConfig = Field(default_factory=OverloadAuthConfig)
     configured: bool = False  # Set to True after completing the onboarding wizard
 
 

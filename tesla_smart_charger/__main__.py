@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -39,6 +39,7 @@ from tesla_smart_charger.tesla_api import TeslaAPI
 # ─── Logging ──────────────────────────────────────────────────────────────────
 
 tsm_logger = logger.get_logger()
+logger.redact_server_logs()
 
 # ─── Shared singleton config ──────────────────────────────────────────────────
 
@@ -145,13 +146,14 @@ app.include_router(history_routes.router)
 # ─── Legacy endpoints (kept for backward compatibility) ───────────────────────
 
 
-@app.get("/overload")
+@app.get("/overload", dependencies=[Depends(security.require_overload_token)])
 def overload() -> JSONResponse:
     """
     Trigger an overload handling session.
 
-    Called automatically by the energy monitor cron when consumption
-    exceeds the home limit.  Can also be called manually for testing.
+    For external callers such as another meter or a manual test; the energy
+    monitor cron calls the handler directly.  Needs the overload token if one is
+    enabled.
     """
     started, msg = overload_handler.trigger_overload(app_config)
     status_code = 200 if started else 202

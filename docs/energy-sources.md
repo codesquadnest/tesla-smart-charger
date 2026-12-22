@@ -27,7 +27,7 @@ By default the app adds channels 1 and 2 of the main meter together and treats
 the sum as your home's draw from the grid. If one of those clamps is on a solar
 or battery circuit, that sum is wrong and **so is overload protection**.
 
-In **Settings → Energy Monitor**, untick every channel that is not on the grid
+In **Settings → Energy Monitor**, or in step 7 of the setup wizard, untick every channel that is not on the grid
 supply. The app reads the meter before saving and refuses channels it does not
 have. If the meter cannot be reached, only the default channels 1 and 2 are
 accepted. The change applies from the next reading, including in an overload
@@ -41,7 +41,8 @@ that sign: if it reads backwards, turn the clamp around.
 
 ## Add a source
 
-1. Open **Settings → Solar & Battery** and tick *Solar* or *Home battery*.
+1. Open **Settings → Solar & Battery** and tick *Solar* or *Home battery*. The
+   same options are in step 7 of the setup wizard, where you can skip them.
 2. Choose the meter type and enter its IP address. It can be the same device as
    the main meter.
 3. Press **Read channels** to see what each clamp measures now, then tick the

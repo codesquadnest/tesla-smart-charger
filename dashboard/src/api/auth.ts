@@ -19,6 +19,7 @@ interface AuthSetupBody {
   enabled: boolean
   username?: string
   password?: string
+  currentOverloadToken?: string
 }
 
 export const authApi = {
@@ -41,6 +42,24 @@ export const authApi = {
 
   setupBasicAuth: (body: AuthSetupBody) =>
     api.post<{ message: string }>('/api/v1/auth/setup', body),
+
+  generateOverloadToken: (currentToken?: string) =>
+    api.post<{ token: string }>('/api/v1/auth/overload-token', { currentToken }),
+
+  activateOverloadToken: (token: string, currentToken?: string) =>
+    api.post<{ enabled: boolean }>('/api/v1/auth/overload-token/activate', {
+      token,
+      currentToken,
+    }),
+
+  disableOverloadToken: (currentToken?: string) =>
+    api.post<{ changed: boolean }>('/api/v1/auth/overload-token/disable', { currentToken }),
+
+  discardOverloadToken: (token: string) =>
+    api.post<{ changed: boolean }>('/api/v1/auth/overload-token/disable', {
+      currentToken: token,
+      onlyToken: token,
+    }),
 
   verify: (username: string, password: string) =>
     api.post<{ valid: boolean }>('/api/v1/auth/verify', { username, password }),

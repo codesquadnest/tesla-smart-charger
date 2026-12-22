@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Zap } from 'lucide-react'
+import type { EnergySourceConfig } from '@/lib/types'
 
 // Steps
 import { Step1Welcome } from './steps/Step1Welcome'
@@ -41,6 +42,9 @@ export interface WizardState {
   // Step 7
   energyMonitorIp: string
   energyMonitorType: string
+  energyMonitorChannels: number[] | null
+  solarSource: EnergySourceConfig | null
+  batterySource: EnergySourceConfig | null
   // Step 8
   homeMaxAmps: number
   sleepTimeSecs: number
@@ -51,6 +55,7 @@ export interface WizardState {
   authEnabled: boolean
   authUsername: string
   authPassword: string
+  overloadToken: boolean
 }
 
 const TOTAL_STEPS = 10
@@ -75,6 +80,9 @@ function defaultState(): WizardState {
     vehicleSettings: {},
     energyMonitorIp: '',
     energyMonitorType: 'shelly_em',
+    energyMonitorChannels: null,
+    solarSource: null,
+    batterySource: null,
     homeMaxAmps: 30,
     sleepTimeSecs: 30,
     downStepPercentage: 0.5,
@@ -83,6 +91,7 @@ function defaultState(): WizardState {
     authEnabled: false,
     authUsername: '',
     authPassword: '',
+    overloadToken: false,
   }
 }
 

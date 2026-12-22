@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input, Select } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
 import { isValidHost } from '@/lib/utils'
 import { configApi } from '@/api/config'
+import { useConfig } from '@/hooks/useConfig'
+import { meterSettings } from '@/lib/onboarding'
+import { ChannelPicker, SolarBatteryFields } from '@/pages/Settings/EnergySources'
 import { CheckCircle } from 'lucide-react'
 
 interface Props {
@@ -20,7 +23,42 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<'ok' | 'fail' | null>(null)
 
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState('')
+  const { data: config } = useConfig()
+  const attempt = useRef(0)
+
   const canContinue = isValidHost(state.energyMonitorIp)
+
+  const cancelCheck = () => {
+    attempt.current += 1
+    setChecking(false)
+  }
+
+  const goBack = () => {
+    cancelCheck()
+    back()
+  }
+
+  const change = (patch: Partial<WizardState>) => {
+    cancelCheck()
+    setCheckError('')
+    update(patch)
+  }
+
+  const checkAndContinue = async () => {
+    const started = ++attempt.current
+    setChecking(true)
+    setCheckError('')
+    try {
+      await configApi.validate(meterSettings(state))
+      if (attempt.current === started) next()
+    } catch (e: unknown) {
+      if (attempt.current === started) setCheckError(e instanceof Error ? e.message : 'Could not check these settings.')
+    } finally {
+      if (attempt.current === started) setChecking(false)
+    }
+  }
 
   const testConnection = async () => {
     const ip = state.energyMonitorIp.trim()
@@ -54,7 +92,7 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
           label="Energy monitor type"
           info="Energy monitor hardware model. Currently only Shelly EM is supported."
           value={state.energyMonitorType}
-          onChange={(e) => update({ energyMonitorType: e.target.value })}
+          onChange={(e) => change({ energyMonitorType: e.target.value })}
           options={emTypes}
         />
 
@@ -63,7 +101,7 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
           info="IP address of the energy monitor device on the local network."
           placeholder="192.168.1.100"
           value={state.energyMonitorIp}
-          onChange={(e) => update({ energyMonitorIp: e.target.value })}
+          onChange={(e) => change({ energyMonitorIp: e.target.value })}
         />
 
         <div className="flex items-center gap-3">
@@ -84,18 +122,46 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
             <span className="text-sm text-red-600">Connection failed</span>
           )}
         </div>
+
+        {config && (
+          <ChannelPicker
+            label="Main meter channels"
+            hint="These channels are added together and drive overload protection. Untick any channel whose clamp is on a solar or battery circuit."
+            value={state.energyMonitorChannels ?? config.energyMonitorChannels}
+            onChange={(energyMonitorChannels) => change({ energyMonitorChannels })}
+          />
+        )}
       </div>
+
+      {config && (
+        <div className="card p-6">
+          <p className="text-base font-semibold text-slate-900">Solar &amp; Battery (optional)</p>
+          <p className="text-sm text-slate-500 mt-1 mb-4">
+            Extra meters shown on the dashboard. They never affect overload protection. You
+            can skip this and add them later in Settings.
+          </p>
+          <SolarBatteryFields
+            solar={state.solarSource ?? config.solarSource}
+            battery={state.batterySource ?? config.batterySource}
+            defaultIp={state.energyMonitorIp.trim()}
+            onSolarChange={(solarSource) => change({ solarSource })}
+            onBatteryChange={(batterySource) => change({ batterySource })}
+          />
+        </div>
+      )}
 
       <Alert type="info">
         The app will poll your energy monitor every 15 seconds. Make sure it&apos;s
         reachable from the server running this application.
       </Alert>
 
+      {checkError && <Alert type="error">{checkError}</Alert>}
+
       <div className="flex gap-3">
-        <Button variant="secondary" onClick={back}>
+        <Button variant="secondary" onClick={goBack}>
           Back
         </Button>
-        <Button onClick={next} disabled={!canContinue} className="flex-1">
+        <Button onClick={checkAndContinue} loading={checking} disabled={!canContinue} className="flex-1">
           Continue
         </Button>
       </div>

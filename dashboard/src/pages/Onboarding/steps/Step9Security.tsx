@@ -2,6 +2,7 @@ import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
+import { useConfig } from '@/hooks/useConfig'
 import { passwordError, usernameError } from '@/lib/credentials'
 
 interface Props {
@@ -12,6 +13,9 @@ interface Props {
 }
 
 export function Step9Security({ state, update, next, back }: Props) {
+  const { data: config } = useConfig()
+  const tokenEnabled = Boolean(config?.overloadAuth.enabled)
+
   const valid =
     !state.authEnabled ||
     (state.authUsername.trim().length > 0 &&
@@ -38,7 +42,7 @@ export function Step9Security({ state, update, next, back }: Props) {
 
       <Alert type="info">
         Basic Auth here only protects the vehicle controls, changes to vehicles
-        and the credentials themselves — the dashboard and the rest of the API
+        and the overload token, and the credentials themselves — the dashboard and the rest of the API
         stay open to anyone who can reach this port. Don't expose this app directly to the
         internet; put it behind a firewall, VPN, or a reverse proxy that adds
         its own authentication.
@@ -81,6 +85,32 @@ export function Step9Security({ state, update, next, back }: Props) {
               }
             />
           </>
+        )}
+      </div>
+
+      <div className="card p-6 space-y-3">
+        <label className="flex items-center gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+            checked={tokenEnabled || state.overloadToken}
+            disabled={tokenEnabled}
+            onChange={(e) => update({ overloadToken: e.target.checked })}
+          />
+          <span className="text-sm font-medium text-slate-700">
+            Require a token for the overload endpoint
+          </span>
+        </label>
+        <p className="text-xs text-slate-500">
+          {tokenEnabled
+            ? 'A token is already required, and setup keeps it. You can replace it or turn it off in Settings.'
+            : 'Only needed if another device, such as a Shelly webhook, calls /overload. The token is shown once at the end of setup, with example calls. You can also do this later in Settings.'}
+        </p>
+        {!tokenEnabled && state.overloadToken && !state.authEnabled && (
+          <p className="text-xs text-slate-500">
+            Without Basic Auth, changing the token later needs the current one. If you lose
+            it, you have to edit config/system.json.
+          </p>
         )}
       </div>
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ChannelPicker, EnergySourcesSection } from './EnergySources'
+import { OverloadTokenSection } from './OverloadTokenSection'
 import { SaveRow } from './SaveRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { useConfig, useUpdateConfig } from '@/hooks/useConfig'
@@ -43,6 +44,7 @@ export default function SettingsPage() {
       <EnergySourcesSection config={config} />
       <CircuitSection config={config} />
       <SecuritySection config={config} />
+      <OverloadTokenSection config={config} />
     </div>
   )
 }
@@ -250,6 +252,8 @@ function SecuritySection({ config }: { config: SystemConfig }) {
     username: config.auth.username,
     password: '',
   })
+  const [overloadToken, setOverloadToken] = useState('')
+  const needsOverloadToken = config.overloadAuth.enabled && status?.authEnabled === false
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
@@ -258,7 +262,11 @@ function SecuritySection({ config }: { config: SystemConfig }) {
     setSaving(true)
     setError('')
     try {
-      await authApi.setupBasicAuth(form)
+      await authApi.setupBasicAuth({
+        ...form,
+        currentOverloadToken: needsOverloadToken ? overloadToken.trim() : undefined,
+      })
+      setOverloadToken('')
       if (form.enabled) signIn(form.username, form.password)
       else signOut()
       // Refresh config so the Security view reflects the new auth state.
@@ -308,8 +316,8 @@ function SecuritySection({ config }: { config: SystemConfig }) {
 
       {mode === 'view' && (
         <p className="text-xs text-slate-400 mt-3">
-          Basic Auth only covers vehicle controls, vehicle changes and these
-          credentials. The dashboard and the rest of the API, including the
+          Basic Auth only covers vehicle controls, vehicle changes, the overload
+          token and these credentials. The dashboard and the rest of the API, including the
           other settings on this page, stay open to anyone who can reach this
           port. Don't expose this app directly to the internet; put
           it behind a firewall, VPN, or a reverse proxy with its own auth.
@@ -357,6 +365,17 @@ function SecuritySection({ config }: { config: SystemConfig }) {
               />
             </>
           )}
+          {needsOverloadToken && (
+            <Input
+              id="security-current-overload-token"
+              label="Current overload token"
+              type="password"
+              autoComplete="off"
+              hint="Needed because the overload token is the only protection in place."
+              value={overloadToken}
+              onChange={(e) => setOverloadToken(e.target.value)}
+            />
+          )}
           {error && <Alert type="error">{error}</Alert>}
           {saved && <Alert type="success">Saved!</Alert>}
           <div className="flex gap-3">
@@ -369,6 +388,7 @@ function SecuritySection({ config }: { config: SystemConfig }) {
                   username: config.auth.username,
                   password: '',
                 })
+                setOverloadToken('')
                 setMode('view')
               }}
             >

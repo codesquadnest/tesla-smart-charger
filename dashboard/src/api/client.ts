@@ -2,6 +2,15 @@ import { getAuthHeader, signOut } from '@/lib/authStore'
 
 const BASE = '/api/v1'
 
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {}
@@ -20,7 +29,7 @@ async function request<T>(
     // locked state instead of retrying with the same bad pair.
     if (res.status === 401) signOut()
     const body = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(body.detail ?? body.error ?? `HTTP ${res.status}`)
+    throw new ApiError(body.detail ?? body.error ?? `HTTP ${res.status}`, res.status)
   }
   return res.json() as Promise<T>
 }

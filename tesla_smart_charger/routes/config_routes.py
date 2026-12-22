@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from tesla_smart_charger import energy_config, logger
+from tesla_smart_charger import energy_config, logger, security
 from tesla_smart_charger.app_config import AppConfig
 from tesla_smart_charger.controllers import source_meter
 from tesla_smart_charger.controllers.em_controller import MeterReadError
@@ -30,6 +30,16 @@ def init(app_config: AppConfig) -> None:
     """Inject the shared AppConfig instance used by this router."""
     global _app_config
     _app_config = app_config
+
+
+def _public(cfg: SystemConfig) -> dict[str, Any]:
+    """Dump *cfg* without the password and token hashes."""
+    data = cfg.model_dump(exclude={"auth": {"passwordHash"}, "overloadAuth": True})
+    data["overloadAuth"] = {
+        "enabled": cfg.overloadAuth.enabled,
+        "tokenSet": security.overload_token_set(),
+    }
+    return data
 
 
 class TestEnergyMonitorBody(BaseModel):
@@ -93,16 +103,11 @@ def get_config() -> JSONResponse:
     """Return the current system configuration (auth credentials are redacted)."""
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
-    data = _app_config.system.model_dump()
-    # Redact password hash from the response
-    if "auth" in data:
-        data["auth"].pop("passwordHash", None)
-    return JSONResponse(data, status_code=200)
+    return JSONResponse(_public(_app_config.system), status_code=200)
 
 
-@router.post("/config")
-def update_config(body: SystemConfigUpdate) -> JSONResponse:
-    """Merge provided fields into the system configuration and persist."""
+def _checked_updates(body: SystemConfigUpdate) -> dict[str, Any]:
+    """Return the fields to change, or raise when the result would be invalid."""
     if _app_config is None:
         raise HTTPException(status_code=503, detail="Not initialised")
     updates: dict[str, Any] = {
@@ -123,11 +128,22 @@ def update_config(body: SystemConfigUpdate) -> JSONResponse:
         energy_config.verify_main_meter(merged, previous)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return updates
+
+
+@router.post("/config/validate")
+def validate_config(body: SystemConfigUpdate) -> JSONResponse:
+    """Run the checks of ``POST /config`` without saving anything."""
+    _checked_updates(body)
+    return JSONResponse({"valid": True}, status_code=200)
+
+
+@router.post("/config")
+def update_config(body: SystemConfigUpdate) -> JSONResponse:
+    """Merge provided fields into the system configuration and persist."""
+    updates = _checked_updates(body)
     try:
         new_cfg = _app_config.update_system(updates)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    data = new_cfg.model_dump()
-    if "auth" in data:
-        data["auth"].pop("passwordHash", None)
-    return JSONResponse(data, status_code=200)
+    return JSONResponse(_public(new_cfg), status_code=200)
