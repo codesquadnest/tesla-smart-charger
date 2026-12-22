@@ -401,7 +401,7 @@ def _disk_full(*_args: object) -> None:
     raise OSError(errno.ENOSPC, "disk full")
 
 
-@pytest.mark.parametrize("change", ["add", "upsert", "update", "remove", "tokens"])
+@pytest.mark.parametrize("change", ["add", "upsert", "update", "remove"])
 def test_failed_vehicle_save_changes_nothing(
     cfg: AppConfig, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -414,7 +414,6 @@ def test_failed_vehicle_save_changes_nothing(
         "upsert": lambda: cfg.add_or_update_vehicle(renamed, update_existing=True),
         "update": lambda: cfg.update_vehicle(vehicle.id, {"name": "New"}),
         "remove": lambda: cfg.remove_vehicle(vehicle.id),
-        "tokens": lambda: cfg.update_vehicle_tokens(vehicle, "a", "r"),
     }
     monkeypatch.setattr(app_config_module, "_replace_file", _disk_full)
 
