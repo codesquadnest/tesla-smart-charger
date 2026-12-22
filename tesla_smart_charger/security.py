@@ -167,7 +167,7 @@ def hash_token(token: str) -> str:
 
     A plain SHA-256 is enough because tokens are random, not chosen by people.
     """
-    return hashlib.sha256(token.encode()).hexdigest()
+    return hashlib.sha256(token.encode(errors="surrogatepass")).hexdigest()
 
 
 def overload_token_set() -> bool:

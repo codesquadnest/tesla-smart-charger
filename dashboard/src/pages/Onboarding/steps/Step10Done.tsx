@@ -7,9 +7,10 @@ import { NewOverloadToken } from '@/components/auth/NewOverloadToken'
 import { SignInForm } from '@/components/auth/SignInForm'
 import { useCommandAuth } from '@/hooks/useCommandAuth'
 import { useStatus } from '@/hooks/useStatus'
+import { useVehicles } from '@/hooks/useVehicles'
 import { useConfig } from '@/hooks/useConfig'
 import { signIn } from '@/lib/authStore'
-import { meterSettings } from '@/lib/onboarding'
+import { chargerSettings, findStored, meterSettings } from '@/lib/onboarding'
 import { configApi } from '@/api/config'
 import { vehiclesApi } from '@/api/vehicles'
 import { authApi } from '@/api/auth'
@@ -35,15 +36,20 @@ export function Step10Done({ state, back, finish }: Props) {
   const [newToken, setNewToken] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const { data: storedVehicles } = useVehicles()
+  const disabledNames = state.selectedTeslaVehicles.flatMap((v) => {
+    const stored = findStored(storedVehicles ?? [], v.vin)
+    return stored && !stored.enabled ? [stored.name || v.display_name] : []
+  })
 
   const run = async (action: () => Promise<void>) => {
     setSaving(true)
-    setError('')
+    setError(null)
     try {
       await action()
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Setup failed. Please try again.')
+      setError(e)
     } finally {
       setSaving(false)
     }
@@ -55,14 +61,14 @@ export function Step10Done({ state, back, finish }: Props) {
     setDone(true)
   }
 
+  const generateToken = async () => {
+    const { token } = await authApi.generateOverloadToken()
+    setNewToken(token)
+  }
+
   const applyConfig = () =>
     run(async () => {
-      const stored = await vehiclesApi.list()
-      const known = new Set(stored.map((v) => v.vin.trim().toUpperCase()))
-      if (
-        !state.accessToken &&
-        state.selectedTeslaVehicles.some((v) => !known.has(v.vin.trim().toUpperCase()))
-      ) {
+      if (!state.accessToken || !state.refreshToken) {
         throw new Error(
           'The Tesla sign-in was lost when the page reloaded. Go back to Authorize and sign in again.'
         )
@@ -72,6 +78,8 @@ export function Step10Done({ state, back, finish }: Props) {
           'The password was cleared when the page reloaded. Go back to Security and enter it again.'
         )
       }
+
+      const stored = await vehiclesApi.list()
 
       // 1. Save system config (but DON'T mark configured yet — only after all
       //    writes below succeed, so a mid-way failure doesn't leave onboarding
@@ -90,13 +98,8 @@ export function Step10Done({ state, back, finish }: Props) {
       // 2. Add each selected vehicle. The backend updates a VIN it already has,
       //    so applying again cannot create duplicates.
       for (const [idx, v] of state.selectedTeslaVehicles.entries()) {
-        const settings = state.vehicleSettings[v.id] ?? {
-          chargerMaxAmps: 25,
-          chargerMinAmps: 6,
-          priority: idx + 1,
-        }
         await vehiclesApi.add({
-          name: v.display_name,
+          name: findStored(stored, v.vin)?.name || v.display_name,
           vin: v.vin,
           teslaVehicleId: v.vin,
           teslaAccessToken: state.accessToken,
@@ -104,9 +107,7 @@ export function Step10Done({ state, back, finish }: Props) {
           teslaHttpProxy: state.proxyUrl,
           teslaClientId: state.clientId,
           region: state.region,
-          chargerMaxAmps: settings.chargerMaxAmps,
-          chargerMinAmps: settings.chargerMinAmps,
-          priority: settings.priority,
+          ...chargerSettings(state, idx, stored),
         })
       }
 
@@ -125,8 +126,7 @@ export function Step10Done({ state, back, finish }: Props) {
       //    complete, the app leaves this page and the token would be lost.
       const { overloadAuth } = await configApi.get()
       if (state.overloadToken && !overloadAuth.enabled) {
-        const { token } = await authApi.generateOverloadToken()
-        setNewToken(token)
+        await generateToken()
         return
       }
 
@@ -158,6 +158,7 @@ export function Step10Done({ state, back, finish }: Props) {
         </div>
         <div className="card p-6">
           <NewOverloadToken
+            key={newToken}
             token={newToken}
             replacing={false}
             confirmLabel="I saved it, finish setup"
@@ -165,6 +166,7 @@ export function Step10Done({ state, back, finish }: Props) {
             busy={saving}
             error={error}
             onConfirm={() => activateToken(newToken)}
+            onRegenerate={() => run(generateToken)}
             onCancel={() => finishWithoutToken(newToken)}
           />
         </div>
@@ -248,7 +250,13 @@ export function Step10Done({ state, back, finish }: Props) {
             />
           )}
 
-          {error && <Alert type="error">{error}</Alert>}
+          <DisabledNotice names={disabledNames} />
+
+          {Boolean(error) && (
+            <Alert type="error">
+              {error instanceof Error ? error.message : 'Setup failed. Please try again.'}
+            </Alert>
+          )}
 
           <div className="flex gap-3">
             <Button variant="secondary" onClick={back}>
@@ -270,6 +278,7 @@ export function Step10Done({ state, back, finish }: Props) {
               Tesla Smart Charger is configured and ready to protect your home circuit.
             </p>
           </div>
+          <DisabledNotice names={disabledNames} />
           <Button onClick={finish} size="lg" className="w-full">
             <Zap size={18} />
             Go to Dashboard
@@ -277,6 +286,16 @@ export function Step10Done({ state, back, finish }: Props) {
         </div>
       )}
     </div>
+  )
+}
+
+function DisabledNotice({ names }: { names: string[] }) {
+  if (names.length === 0) return null
+  return (
+    <Alert type="warning" title={`Disabled: ${names.join(', ')}`} className="text-left">
+      Overload protection does not reduce charging for a disabled vehicle. Setup leaves it
+      disabled. You can enable it under Vehicles once setup is finished.
+    </Alert>
   )
 }
 

@@ -355,10 +355,19 @@ def test_validate_config_saves_nothing(client: TestClient, main: ModuleType) -> 
 # ─── Repeating the wizard ─────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    ("sign_in", "replaced"),
+    [
+        ({"teslaAccessToken": "a2", "teslaRefreshToken": "r2"}, True),
+        ({"teslaAccessToken": "", "teslaRefreshToken": ""}, False),
+        ({"teslaAccessToken": "", "teslaRefreshToken": "r2"}, False),
+        ({"teslaAccessToken": "a2", "teslaRefreshToken": ""}, False),
+    ],
+)
 def test_adding_a_vin_twice_updates_the_vehicle(
-    client: TestClient, main: ModuleType
+    client: TestClient, main: ModuleType, sign_in: dict, *, replaced: bool
 ) -> None:
-    """Applying the wizard again neither duplicates a car nor wipes its tokens."""
+    """Repeating the request makes no duplicate and keeps each sign-in whole."""
     first = client.post("/api/v1/vehicles", json=VEHICLE)
     assert first.status_code == 201
     main.app_config.update_vehicle(first.json()["id"], {"enabled": False})
@@ -369,8 +378,10 @@ def test_adding_a_vin_twice_updates_the_vehicle(
             **VEHICLE,
             "vin": VEHICLE["vin"].lower(),
             "chargerMaxAmps": 16,
-            "teslaAccessToken": "",
-            "teslaRefreshToken": "new",
+            **sign_in,
+            "teslaClientId": "other-client",
+            "teslaHttpProxy": "https://other-proxy",
+            "region": "na",
         },
     )
 
@@ -378,8 +389,17 @@ def test_adding_a_vin_twice_updates_the_vehicle(
     [vehicle] = main.app_config.vehicles
     assert vehicle.id == first.json()["id"]
     assert vehicle.chargerMaxAmps == 16
-    assert vehicle.teslaAccessToken == "access"
-    assert vehicle.teslaRefreshToken == "new"
+    assert (
+        vehicle.teslaAccessToken,
+        vehicle.teslaRefreshToken,
+        vehicle.teslaClientId,
+        vehicle.teslaHttpProxy,
+        vehicle.region,
+    ) == (
+        ("a2", "r2", "other-client", "https://other-proxy", "na")
+        if replaced
+        else ("access", "refresh", "client", "https://proxy", "eu")
+    )
     assert vehicle.enabled is False
 
 
@@ -451,3 +471,15 @@ def test_token_is_redacted_from_the_app_log() -> None:
 
     assert "s3cret" not in output.getvalue()
     assert "/x?a=1&token=[redacted]&b=2" in output.getvalue()
+
+
+@pytest.mark.parametrize("action", ["", "/activate", "/disable"])
+def test_unencodable_current_token_is_refused(client: TestClient, action: str) -> None:
+    """JSON can carry characters that UTF-8 cannot; that is just a wrong token."""
+    _enable(client)
+    r = client.post(
+        BASE + action,
+        content=r'{"currentToken": "\ud800", "token": "\ud800"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 403

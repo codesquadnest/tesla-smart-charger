@@ -1,8 +1,11 @@
 """Application configuration manager for Tesla Smart Charger."""
 
+import errno
 import json
+import os
 import threading
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +21,66 @@ from tesla_smart_charger.models import (
 )
 
 tsc_logger = logger.get_logger()
+
+
+_TESLA_SIGN_IN_FIELDS = (
+    "teslaAccessToken",
+    "teslaRefreshToken",
+    "teslaClientId",
+    "teslaHttpProxy",
+    "region",
+)
+_IN_PLACE_ERRORS = {errno.EACCES, errno.EPERM, errno.EBUSY, errno.EXDEV}
+
+
+def _replace_file(path: Path, content: str) -> None:
+    """Write *content* to a new file next to *path*, then swap it in."""
+    target = path.resolve()
+    tmp = target.with_name(f".{target.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    existing = target.stat() if target.exists() else None
+    mode = 0o600 if existing else 0o666
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+            f.flush()
+            if existing:
+                created = tmp.stat()
+                owner = (existing.st_uid, existing.st_gid)
+                if (created.st_uid, created.st_gid) != owner:
+                    os.chown(tmp, *owner)
+                tmp.chmod(existing.st_mode & 0o7777)
+            os.fsync(f.fileno())
+        tmp.replace(target)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+    with suppress(OSError):
+        directory = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def write_atomically(path: Path, data: object) -> None:
+    """
+    Save *data* as JSON so that a crash leaves either the old or the new file.
+
+    A truncated system.json would load as defaults, which turns off Basic Auth
+    and the overload token.  Falls back to writing in place where the file cannot
+    be swapped, such as when it is a bind mount of its own.
+    """
+    content = json.dumps(data, indent=2)
+    try:
+        _replace_file(path, content)
+    except OSError as exc:
+        if exc.errno not in _IN_PLACE_ERRORS:
+            raise
+        tsc_logger.warning("Cannot replace %s (%s) — writing in place.", path, exc)
+        path.write_text(content)
 
 
 class AppConfig:
@@ -196,15 +259,19 @@ class AppConfig:
         Rejected fields keep their original value until they are set again, so
         an unrelated save cannot turn a fallback into the configured value.
         """
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        with self._system_file.open("w") as f:
-            json.dump({**self._system.model_dump(), **self._rejected}, f, indent=2)
+        with self._lock:
+            self._config_dir.mkdir(parents=True, exist_ok=True)
+            write_atomically(
+                self._system_file, {**self._system.model_dump(), **self._rejected}
+            )
 
     def save_vehicles(self) -> None:
         """Persist vehicle list to vehicles.json."""
-        self._config_dir.mkdir(parents=True, exist_ok=True)
-        with self._vehicles_file.open("w") as f:
-            json.dump([v.model_dump() for v in self._vehicles], f, indent=2)
+        with self._lock:
+            self._config_dir.mkdir(parents=True, exist_ok=True)
+            write_atomically(
+                self._vehicles_file, [v.model_dump() for v in self._vehicles]
+            )
 
     # ─── Vehicle CRUD ──────────────────────────────────────────────────────────
 
@@ -229,7 +296,9 @@ class AppConfig:
         Add *vehicle*, or update the one that already has its VIN.
 
         Repeating a request therefore cannot create a duplicate.  Only fields set
-        on *vehicle* are changed, and blank tokens never replace stored ones.
+        on *vehicle* are changed.  The Tesla tokens only work with the client ID,
+        proxy and region they were issued for, so without both new tokens all of
+        these keep their stored values.
         Returns the stored vehicle and whether it was newly added.
         """
         vin = vehicle.vin.strip().upper()
@@ -241,8 +310,8 @@ class AppConfig:
             if existing is None:
                 return self.add_vehicle(vehicle), True
             updates = vehicle.model_dump(exclude_unset=True, exclude={"id"})
-            for field in ("teslaAccessToken", "teslaRefreshToken"):
-                if not updates.get(field):
+            if not (vehicle.teslaAccessToken and vehicle.teslaRefreshToken):
+                for field in _TESLA_SIGN_IN_FIELDS:
                     updates.pop(field, None)
             return self.update_vehicle(existing.id, updates), False
 

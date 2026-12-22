@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { ApiError } from '@/api/client'
 import { Copy } from 'lucide-react'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
@@ -11,8 +12,9 @@ interface Props {
   confirmLabel: string
   cancelLabel: string
   busy: boolean
-  error: string
+  error: unknown
   onConfirm: () => void
+  onRegenerate: () => void
   onCancel: () => void
 }
 
@@ -24,8 +26,10 @@ export function NewOverloadToken({
   busy,
   error,
   onConfirm,
+  onRegenerate,
   onCancel,
 }: Props) {
+  const expired = error instanceof ApiError && error.status === 409
   const box = useRef<HTMLDivElement>(null)
   const [copyStatus, setCopyStatus] = useState('')
 
@@ -74,14 +78,22 @@ export function NewOverloadToken({
         {copyStatus}
       </p>
       <OverloadExamples token={token} />
-      {error && <Alert type="error">{error}</Alert>}
+      {Boolean(error) && (
+        <Alert type="error">{error instanceof Error ? error.message : String(error)}</Alert>
+      )}
       <div className="flex flex-wrap gap-3">
         <Button variant="secondary" size="sm" onClick={onCancel} disabled={busy}>
           {cancelLabel}
         </Button>
-        <Button size="sm" onClick={onConfirm} loading={busy}>
-          {confirmLabel}
-        </Button>
+        {expired ? (
+          <Button size="sm" onClick={onRegenerate} loading={busy}>
+            Generate a new token
+          </Button>
+        ) : (
+          <Button size="sm" onClick={onConfirm} loading={busy}>
+            {confirmLabel}
+          </Button>
+        )}
       </div>
     </div>
   )

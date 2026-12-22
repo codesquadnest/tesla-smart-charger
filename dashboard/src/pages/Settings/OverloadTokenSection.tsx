@@ -25,7 +25,7 @@ export function OverloadTokenSection({ config }: Props) {
   const [newToken, setNewToken] = useState<string | null>(null)
   const [confirmingDisable, setConfirmingDisable] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
 
   const { enabled, tokenSet } = config.overloadAuth
   const basicAuth = Boolean(status?.authEnabled)
@@ -36,11 +36,11 @@ export function OverloadTokenSection({ config }: Props) {
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       await action()
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Something went wrong')
+      setError(e)
     } finally {
       setBusy(false)
     }
@@ -100,9 +100,10 @@ export function OverloadTokenSection({ config }: Props) {
           busy={busy}
           error={error}
           onConfirm={() => activate(newToken)}
+          onRegenerate={generate}
           onCancel={() => {
             setNewToken(null)
-            setError('')
+            setError(null)
           }}
         />
       )}
@@ -139,7 +140,9 @@ export function OverloadTokenSection({ config }: Props) {
               onChange={(e) => setCurrentToken(e.target.value)}
             />
           )}
-          {error && <Alert type="error">{error}</Alert>}
+          {Boolean(error) && (
+            <Alert type="error">{error instanceof Error ? error.message : String(error)}</Alert>
+          )}
           {confirmingDisable ? (
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm text-slate-700">Stop requiring a token?</span>

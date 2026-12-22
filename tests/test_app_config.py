@@ -1,6 +1,8 @@
 """Tests for AppConfig — loading, saving, migration, and vehicle CRUD."""
 
+import errno
 import json
+import os
 import uuid
 from pathlib import Path
 
@@ -308,3 +310,85 @@ def test_mark_configured(cfg: AppConfig) -> None:
     cfg.mark_configured()
     assert cfg.system.configured is True
     assert cfg.is_configured is True
+
+
+# ─── Atomic saves ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["system.json", "vehicles.json"])
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_interrupted_save_keeps_the_old_file(
+    cfg: AppConfig,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    step: str,
+) -> None:
+    """A save that stops part-way leaves a complete file and nothing else."""
+    save = cfg.save_system if name == "system.json" else cfg.save_vehicles
+    save()
+    before = (tmp_config_dir / name).read_text()
+    cfg._system = cfg.system.model_copy(update={"homeMaxAmps": 11.0})
+    cfg._vehicles.append(VehicleConfig(name="New"))
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "disk full")
+
+    owner = os if step == "fsync" else Path
+    monkeypatch.setattr(owner, step, _fail)
+    with pytest.raises(OSError, match="disk full"):
+        save()
+
+    assert (tmp_config_dir / name).read_text() == before
+    assert list(tmp_config_dir.glob(".*")) == []
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_save_keeps_permissions(
+    cfg: AppConfig, tmp_config_dir: Path, mode: int
+) -> None:
+    """Replacing the file must not open it up or lock the owner out."""
+    path = tmp_config_dir / "system.json"
+    cfg.save_system()
+    path.chmod(mode)
+
+    cfg.update_system({"homeMaxAmps": 12.0})
+
+    assert path.stat().st_mode & 0o777 == mode
+    assert json.loads(path.read_text())["homeMaxAmps"] == 12.0
+
+
+def test_save_recovers_from_a_leftover_temp_file(
+    cfg: AppConfig, tmp_config_dir: Path
+) -> None:
+    """A temp file left by a crash does not block later saves."""
+    (tmp_config_dir / ".system.json.tmp").write_text("{")
+    cfg.update_system({"homeMaxAmps": 13.0})
+    data = json.loads((tmp_config_dir / "system.json").read_text())
+    assert data["homeMaxAmps"] == 13.0
+    assert list(tmp_config_dir.glob(".*")) == []
+
+
+def test_save_keeps_a_symlink(cfg: AppConfig, tmp_config_dir: Path) -> None:
+    """A linked config file is updated where it really lives."""
+    target = tmp_config_dir / "elsewhere.json"
+    target.write_text("{}")
+    link = tmp_config_dir / "system.json"
+    link.symlink_to(target)
+    cfg.update_system({"homeMaxAmps": 14.0})
+    assert link.is_symlink()
+    assert json.loads(target.read_text())["homeMaxAmps"] == 14.0
+
+
+def test_save_falls_back_when_the_file_cannot_be_swapped(
+    cfg: AppConfig, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A system.json that is its own bind mount can only be written in place."""
+
+    def _busy(*_args: object) -> None:
+        raise OSError(errno.EBUSY, "busy")
+
+    monkeypatch.setattr(Path, "replace", _busy)
+    cfg.update_system({"homeMaxAmps": 15.0})
+    data = json.loads((tmp_config_dir / "system.json").read_text())
+    assert data["homeMaxAmps"] == 15.0

@@ -1,6 +1,10 @@
 import type { WizardState } from '../index'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { Alert } from '@/components/ui/Alert'
+import { Spinner } from '@/components/ui/Spinner'
+import { useVehicles } from '@/hooks/useVehicles'
+import { chargerSettings } from '@/lib/onboarding'
 
 interface Props {
   state: WizardState
@@ -10,18 +14,14 @@ interface Props {
 }
 
 export function Step6ChargerSettings({ state, update, next, back }: Props) {
-  const getSettings = (id: number) =>
-    state.vehicleSettings[id] ?? {
-      chargerMaxAmps: 25,
-      chargerMinAmps: 6,
-      priority: 1,
-    }
+  const { data: stored, isError, refetch } = useVehicles()
 
-  const setField = (id: number, field: string, value: number) => {
+  const setField = (index: number, field: string, value: number) => {
+    const { id } = state.selectedTeslaVehicles[index]
     update({
       vehicleSettings: {
         ...state.vehicleSettings,
-        [id]: { ...getSettings(id), [field]: value },
+        [id]: { ...chargerSettings(state, index, stored ?? []), [field]: value },
       },
     })
   }
@@ -35,9 +35,23 @@ export function Step6ChargerSettings({ state, update, next, back }: Props) {
         </p>
       </div>
 
+      {!stored && !isError && (
+        <div className="flex justify-center py-12">
+          <Spinner size={32} />
+        </div>
+      )}
+      {!stored && isError && (
+        <Alert type="error">
+          Could not check for limits that are already saved.{' '}
+          <button onClick={() => refetch()} className="underline font-medium">
+            Retry
+          </button>
+        </Alert>
+      )}
+
       <div className="space-y-4">
-        {state.selectedTeslaVehicles.map((v, idx) => {
-          const s = getSettings(v.id)
+        {stored && state.selectedTeslaVehicles.map((v, idx) => {
+          const s = chargerSettings(state, idx, stored)
           return (
             <div key={v.id} className="card p-5 space-y-4">
               <h3 className="font-semibold text-slate-900">
@@ -51,7 +65,7 @@ export function Step6ChargerSettings({ state, update, next, back }: Props) {
                   min={1}
                   max={80}
                   value={s.chargerMaxAmps}
-                  onChange={(e) => setField(v.id, 'chargerMaxAmps', Number(e.target.value))}
+                  onChange={(e) => setField(idx, 'chargerMaxAmps', Number(e.target.value))}
                 />
                 <Input
                   label="Min amps (A)"
@@ -60,7 +74,7 @@ export function Step6ChargerSettings({ state, update, next, back }: Props) {
                   min={1}
                   max={80}
                   value={s.chargerMinAmps}
-                  onChange={(e) => setField(v.id, 'chargerMinAmps', Number(e.target.value))}
+                  onChange={(e) => setField(idx, 'chargerMinAmps', Number(e.target.value))}
                 />
               </div>
               <Input
@@ -70,7 +84,7 @@ export function Step6ChargerSettings({ state, update, next, back }: Props) {
                 min={1}
                 max={10}
                 value={s.priority}
-                onChange={(e) => setField(v.id, 'priority', Number(e.target.value))}
+                onChange={(e) => setField(idx, 'priority', Number(e.target.value))}
                 hint="In priority mode: lower number = protected from throttling."
               />
             </div>
@@ -82,7 +96,7 @@ export function Step6ChargerSettings({ state, update, next, back }: Props) {
         <Button variant="secondary" onClick={back}>
           Back
         </Button>
-        <Button onClick={next} className="flex-1">
+        <Button onClick={next} disabled={!stored} className="flex-1">
           Continue
         </Button>
       </div>

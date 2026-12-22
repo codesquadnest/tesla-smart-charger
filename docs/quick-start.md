@@ -159,9 +159,9 @@ JSON editing is needed.
 After the wizard completes the application is fully operational.
 
 If setup stops halfway, open the dashboard and carry on. Applying again updates
-vehicles that were already added instead of adding them twice. Passwords and the
-Tesla sign-in are not kept when the page reloads, so you may have to enter them
-again.
+vehicles that were already added instead of adding them twice, and keeps their
+saved limits unless you change them. Passwords and the Tesla sign-in are not kept
+when the page reloads, so you have to enter them again before applying.
 
 ---
 
