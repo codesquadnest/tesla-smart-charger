@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tesla-smart-charger ./
 
 # Stage 3 — runtime. It runs as root, like the earlier images, so that the files
 # they wrote in the config and data volumes stay writable.
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates && mkdir -p /app/config /app/data /app/certs
 
