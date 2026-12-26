@@ -405,7 +405,7 @@ controls, and each card shows *Controls locked*.
 | `403` | Basic Auth is not enabled — nothing to sign in to. Turn it on in Settings. |
 | `401` | Missing or wrong credentials. |
 | `409` | The car refused the command, usually because it is asleep. Wake it and retry. For charging amps, also returned while an overload session is active. |
-| `408` | The car did not answer in time — normal when it is asleep. |
+| `504` | The car did not answer in time — normal when it is asleep. |
 
 ---
 
