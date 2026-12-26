@@ -17,7 +17,7 @@
     "react-dom": "^19.2.6",
     "react-router-dom": "^7.18.8",
     "recharts": "^3.8.1",
-    "tailwind-merge": "^3.6.0"
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
