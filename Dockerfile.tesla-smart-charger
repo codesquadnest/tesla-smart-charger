@@ -11,7 +11,7 @@ RUN npm run build \
     && find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' \) -exec gzip -9 -k {} +
 
 # Stage 2 — Go backend
-FROM golang:1.26.12-alpine AS backend-builder
+FROM golang:1.27.5-alpine AS backend-builder
 
 WORKDIR /backend
 

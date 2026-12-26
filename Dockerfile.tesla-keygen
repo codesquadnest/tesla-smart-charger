@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.26.12 AS builder
+FROM golang:1.27.5 AS builder
 
 # Pinned upstream release. Declared inside the stage — a pre-FROM ARG is out of
 # scope after FROM and would expand empty here.  The tag is what humans read;
