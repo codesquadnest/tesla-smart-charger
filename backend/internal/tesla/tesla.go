@@ -335,6 +335,12 @@ func (c *Car) command(name string, payload map[string]any) (call, error) {
 	}, err
 }
 
+// alreadyDone maps commands to the reason a car gives when it is in the requested state already.
+var alreadyDone = map[string]string{
+	"charge_start": "is_charging",
+	"charge_stop":  "not_charging",
+}
+
 // refusal finds a command that the car rejected: Tesla answers those with HTTP 200 and a
 // false result, typically when the car is asleep or unreachable.
 func (c *Car) refusal(name string, reply map[string]any) error {
@@ -345,6 +351,10 @@ func (c *Car) refusal(name string, reply map[string]any) error {
 	reason := "no reason given"
 	if jsonx.Truthy(result["reason"]) {
 		reason = fmt.Sprint(result["reason"])
+	}
+	if done, ok := alreadyDone[name]; ok && strings.HasSuffix(reason, done) {
+		c.client.Log.Infof("Vehicle needed no %s: %s", name, reason)
+		return nil
 	}
 	detail := fmt.Sprintf("Vehicle rejected %s: %s", name, reason)
 	c.client.Log.Errorf("%s", detail)

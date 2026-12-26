@@ -211,6 +211,26 @@ func TestARefusalIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestACommandTheCarNeedsNoMoreSucceeds(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		command, reason string
+		status          int
+	}{
+		{"charge_start", "car could not execute command: is_charging", 0},
+		{"charge_stop", "not_charging", 0},
+		{"charge_start", "not_charging", 409},
+		{"charge_start", "complete", 409},
+		{"door_lock", "is_charging", 409},
+	} {
+		f := newFixture()
+		f.proxy.Always(200, object{"response": object{"result": false, "reason": c.reason}})
+		if err := f.Car(car()).Command(c.command, object{}); (err == nil) != (c.status == 0) || err != nil && Status(err) != c.status {
+			t.Errorf("%s, %s: %v", c.command, c.reason, err)
+		}
+	}
+}
+
 func TestCommandsAreSentOnceAndByVIN(t *testing.T) {
 	t.Parallel()
 	f := newFixture()

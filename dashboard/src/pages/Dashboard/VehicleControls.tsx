@@ -184,7 +184,11 @@ export function VehicleControls({ vehicle: v, overloadActive, overloadProtected 
 
           <div aria-live="polite">
             {control.isPending && <p className="text-xs text-slate-500">Sending…</p>}
-            {control.error && <Alert type="error">{(control.error as Error).message}</Alert>}
+            {control.error && (
+              <Alert type="error" onDismiss={() => control.reset()}>
+                {(control.error as Error).message}
+              </Alert>
+            )}
             {control.data && <p className="text-xs text-green-700">{control.data.message}</p>}
           </div>
         </div>
@@ -244,7 +248,9 @@ function ChargeAmpsForm({ vehicle: v, overloadActive, overloadProtected }: Props
         </Alert>
       )}
       {setChargeAmps.error && (
-        <Alert type="error">{(setChargeAmps.error as Error).message}</Alert>
+        <Alert type="error" onDismiss={() => setChargeAmps.reset()}>
+          {(setChargeAmps.error as Error).message}
+        </Alert>
       )}
       {setChargeAmps.data && !overloadActive && (
         <p className="text-xs text-green-700">{setChargeAmps.data.message}</p>
