@@ -6,8 +6,9 @@
 #     cp docker-compose.override.example.yml docker-compose.override.yml
 #     docker compose up          # the override is merged automatically
 #
-# It turns the production stack into a live-reload dev stack:
-#   * backend   — uvicorn --reload against the mounted source (http://localhost:8000)
+# It turns the production stack into a dev stack:
+#   * backend   — built from the mounted source at start    (http://localhost:8000)
+#                 After a change: docker compose restart tesla-smart-charger
 #   * dashboard — Vite dev server with HMR              (http://localhost:5173)
 #
 # The tesla-http-proxy is behind the "proxy" profile, so it is NOT started by
@@ -30,14 +31,16 @@ services:
     # The base service depends on tesla-http-proxy; drop that in dev so the
     # backend starts without the (profiled) proxy. Requires Compose >= 2.24.
     depends_on: !reset []
-    # Import the app from the mounted source (wins over the installed wheel).
-    environment:
-      - PYTHONPATH=/app
-    command:
-      ["python", "-m", "uvicorn", "tesla_smart_charger.__main__:app",
-       "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    build: !reset null
+    image: golang:1.26-alpine
+    working_dir: /app
+    command: >
+      sh -c "go build -C /src -o /tmp/tesla-smart-charger ./cmd/tesla-smart-charger
+      && exec /tmp/tesla-smart-charger"
     volumes:
-      - ./tesla_smart_charger:/app/tesla_smart_charger
+      - ./backend:/src:ro
+      - go_cache:/root/.cache/go-build
+      - go_modules:/go/pkg/mod
 
   dashboard:
     image: node:22-alpine
@@ -57,3 +60,5 @@ services:
 
 volumes:
   dashboard_node_modules:
+  go_cache:
+  go_modules:

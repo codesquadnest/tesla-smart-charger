@@ -176,6 +176,9 @@ cython_debug/
 # Local Docker overrides (developer-specific, never commit)
 docker-compose.override.yml
 
+# Local builds of the backend
+/bin/
+
 # Runtime config — contains credentials (Tesla tokens, etc.)
 config/
 config.json

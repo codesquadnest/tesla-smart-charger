@@ -1,0 +1,18 @@
+# Runtime files with credentials
+config
+config.json
+data
+*.db
+*.log
+.env
+
+.git
+.github
+.claude
+.venv
+.tox
+.*_cache
+**/node_modules
+dashboard/dist
+docs
+site
