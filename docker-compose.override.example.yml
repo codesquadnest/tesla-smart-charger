@@ -32,7 +32,7 @@ services:
     # backend starts without the (profiled) proxy. Requires Compose >= 2.24.
     depends_on: !reset []
     build: !reset null
-    image: golang:1.26-alpine
+    image: golang:1.26.12-alpine
     working_dir: /app
     command: >
       sh -c "go build -C /src -o /tmp/tesla-smart-charger ./cmd/tesla-smart-charger

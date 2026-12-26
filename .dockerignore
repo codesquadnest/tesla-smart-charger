@@ -2,6 +2,7 @@
 config
 config.json
 data
+certs
 *.db
 *.log
 .env
