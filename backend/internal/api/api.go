@@ -40,9 +40,11 @@ type API struct {
 	Deps
 	BcryptCost int
 
-	cors   cors
-	routes []route
-	oauth  oauthStore
+	cors cors
+	// sameSite recognises requests that another website makes the browser send.
+	sameSite *http.CrossOriginProtection
+	routes   []route
+	oauth    oauthStore
 
 	// tokenChange makes each check of who may change the token and its save one step.
 	tokenChange  sync.Mutex
@@ -61,6 +63,11 @@ func New(deps Deps) *API {
 		oauth:   oauthStore{sessions: map[string]oauthSession{}, results: map[string]oauthResult{}},
 		hashing: make(chan struct{}, max(1, runtime.NumCPU()/2)), digestKey: []byte(randomText(32)),
 	}
+	a.sameSite = http.NewCrossOriginProtection()
+	for _, origin := range a.cors.origins {
+		// "*" is not an origin, so allowing every website to read never lets them change anything.
+		_ = a.sameSite.AddTrustedOrigin(origin)
+	}
 	a.routes = a.table()
 	return a
 }
@@ -78,10 +85,10 @@ func (a *API) table() []route {
 
 		{get, "/api/v1/status", open, a.status},
 
-		{post, "/api/v1/test-energy-monitor", open, a.testMeter},
+		{post, "/api/v1/test-energy-monitor", credentialsIfSet, a.testMeter},
 		{get, "/api/v1/config", open, a.config},
-		{post, "/api/v1/config/validate", open, a.validateConfig},
-		{post, "/api/v1/config", open, a.updateConfig},
+		{post, "/api/v1/config/validate", credentialsIfSet, a.validateConfig},
+		{post, "/api/v1/config", credentialsIfSet, a.updateConfig},
 
 		{get, "/api/v1/vehicles", open, a.listVehicles},
 		{post, "/api/v1/vehicles", credentialsIfSet, a.addVehicle},

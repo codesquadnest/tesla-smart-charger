@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useUpdateConfig } from '@/hooks/useConfig'
+import { useLocked } from '@/hooks/useLocked'
 import { configApi } from '@/api/config'
 import { describePowerError, formatWatts } from '@/lib/energy'
 import { Card } from '@/components/ui/Card'
@@ -134,6 +135,7 @@ interface SourceFieldsProps {
 }
 
 function SourceFields({ id, title, signHint, source, defaultIp, onChange }: SourceFieldsProps) {
+  const locked = useLocked()
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<string | null>(null)
 
@@ -208,7 +210,7 @@ function SourceFields({ id, title, signHint, source, defaultIp, onChange }: Sour
             </span>
           </label>
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="secondary" size="sm" onClick={test} loading={testing} disabled={!source.ip}>
+            <Button variant="secondary" size="sm" onClick={test} loading={testing} disabled={!source.ip || locked}>
               Read channels
             </Button>
             {result && (

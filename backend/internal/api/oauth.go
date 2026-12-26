@@ -56,6 +56,8 @@ var (
 
 type oauthSession struct {
 	verifier, clientID, clientSecret, redirectURI, proxyURL, region string
+	// origin is the address of the dashboard that started the sign-in.
+	origin string
 
 	expires time.Time
 }
@@ -68,6 +70,8 @@ type tokens struct {
 	ProxyURL     string `json:"proxy_url"`
 	Region       string `json:"region"`
 	Vehicles     any    `json:"vehicles"`
+
+	origin string
 }
 
 type oauthResult struct {
@@ -178,6 +182,15 @@ func regionOf(body map[string]any) string {
 	return "eu"
 }
 
+// webOrigin returns "" for anything that a page cannot send a message to.
+func webOrigin(origin string) string {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
 func (a *API) authStart(w http.ResponseWriter, r *http.Request) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAuthStart)
 	body, err := readBody(r, authStartBody)
@@ -192,6 +205,7 @@ func (a *API) authStart(w http.ResponseWriter, r *http.Request) error {
 	a.oauth.begin(state, oauthSession{
 		verifier: verifier, clientID: text(body, "client_id"), clientSecret: text(body, "client_secret"),
 		redirectURI: text(body, "redirect_uri"), proxyURL: text(body, "proxy_url"), region: regionOf(body),
+		origin:  webOrigin(r.Header.Get("Origin")),
 		expires: a.Now().Add(sessionTTL),
 	}, a.Now)
 	query := url.Values{
@@ -253,6 +267,7 @@ func (a *API) exchange(values map[string]any) (tokens, error) {
 	result := tokens{
 		AccessToken: text(answer, "access_token"), RefreshToken: text(answer, "refresh_token"),
 		ClientID: session.clientID, ProxyURL: session.proxyURL, Region: session.region, Vehicles: []any{},
+		origin: session.origin,
 	}
 	if result.AccessToken == "" || result.RefreshToken == "" {
 		return tokens{}, refuse(http.StatusBadGateway, "Missing tokens in Tesla response.")
@@ -278,12 +293,14 @@ func (a *API) authCallback(w http.ResponseWriter, r *http.Request) error {
 	}
 	message := struct {
 		*tokens
-		Type  string `json:"type"`
-		Error any    `json:"error,omitempty"`
-	}{Type: "tesla-auth-callback"}
+		Type string `json:"type"`
+		// Target is the only website that may receive the tokens.
+		Target string `json:"target"`
+		Error  any    `json:"error,omitempty"`
+	}{Type: "tesla-auth-callback", Target: "*"}
 	result, err := a.exchange(query)
 	if err == nil {
-		message.tokens = &result
+		message.tokens, message.Target = &result, result.origin
 	} else {
 		message.Error = err.Error()
 		var refused *httpError

@@ -62,6 +62,8 @@ func Open(dir, legacyFile string, log *logging.Logger) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	s.makePrivate(s.systemFile)
+	s.makePrivate(s.vehiclesFile)
 	if exists(legacyFile) && !exists(s.systemFile) {
 		log.Infof("Legacy config.json detected — migrating to new format.")
 		return s, s.migrate(legacyFile)

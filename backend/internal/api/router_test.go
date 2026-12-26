@@ -17,10 +17,10 @@ var protection = map[string]guard{
 	"GET /docs":                                    open,
 	"GET /redoc":                                   open,
 	"GET /api/v1/status":                           open,
-	"POST /api/v1/test-energy-monitor":             open,
+	"POST /api/v1/test-energy-monitor":             credentialsIfSet,
 	"GET /api/v1/config":                           open,
-	"POST /api/v1/config/validate":                 open,
-	"POST /api/v1/config":                          open,
+	"POST /api/v1/config/validate":                 credentialsIfSet,
+	"POST /api/v1/config":                          credentialsIfSet,
 	"GET /api/v1/vehicles":                         open,
 	"POST /api/v1/vehicles":                        credentialsIfSet,
 	"GET /api/v1/vehicles/{id}":                    open,
@@ -201,6 +201,57 @@ func TestBodyLimitsAndTypes(t *testing.T) {
 		t.Error("a body that is not JSON was used")
 	}
 	f.post("/api/v1/config", `{"homeMaxAmps":1e999}`).want(422)
+}
+
+func TestOtherWebsitesCannotChangeAnythingWithoutALogin(t *testing.T) {
+	t.Parallel()
+	_, dir := testkit.Store(t)
+	if err := os.WriteFile(filepath.Join(dir, "system.json"), []byte(`{"corsOrigins":["*","https://a.example"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := fixtureWith(t, testkit.OpenStore(t, dir), dir)
+	from := func(path, origin, site string) answer {
+		r := httptest.NewRequest("POST", path, strings.NewReader(`{"homeMaxAmps":99,"enabled":true,"username":"x","password":"y","ip":"127.0.0.1"}`))
+		r.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		return f.send(r)
+	}
+	for _, path := range []string{
+		"/api/v1/config", "/api/v1/config/validate", "/api/v1/test-energy-monitor", "/api/v1/vehicles",
+		"/api/v1/auth/setup", "/api/v1/auth/overload-token",
+	} {
+		for _, c := range [][2]string{{"https://evil.example", ""}, {"https://evil.example", "cross-site"}, {"null", ""}} {
+			if got := from(path, c[0], c[1]).want(403); !strings.Contains(got.Detail(), "corsOrigins") {
+				t.Error(path, c, got.Text)
+			}
+		}
+	}
+	if f.Settings.System().HomeMaxAmps != 30 || f.authConfigured() || len(f.Settings.Vehicles()) != 0 {
+		t.Error("another website changed something")
+	}
+	for _, c := range [][2]string{{"", ""}, {"http://example.com", ""}, {"http://localhost:5173", "same-origin"}, {"https://a.example", "cross-site"}} {
+		from("/api/v1/config", c[0], c[1]).want(200)
+	}
+	f.enableBasic(nil).want(200)
+	from("/api/v1/config", "", "").want(401)
+	f.login = basic(owner, password)
+	from("/api/v1/config", "https://b.example", "cross-site").want(200)
+}
+
+func TestTheDocumentationPagesPinTheirScripts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, path := range []string{"/docs", "/redoc"} {
+		page := f.get(path).want(200).Text
+		if external := strings.Count(page, `="https://`); external == 0 || external != strings.Count(page, `integrity="sha384-`) {
+			t.Errorf("%s loads something that is not pinned", path)
+		}
+	}
 }
 
 func TestCORS(t *testing.T) {

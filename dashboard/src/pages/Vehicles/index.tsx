@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { SignInForm } from '@/components/auth/SignInForm'
-import { useCommandAuth } from '@/hooks/useCommandAuth'
-import { useStatus } from '@/hooks/useStatus'
+import { useLocked } from '@/hooks/useLocked'
 import { useVehicles, useAddVehicle, useUpdateVehicle, useRemoveVehicle } from '@/hooks/useVehicles'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -17,9 +16,7 @@ const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/
 export default function VehiclesPage() {
   const { data: vehicles = [], isLoading, error } = useVehicles()
   const removeVehicle = useRemoveVehicle()
-  const { data: status } = useStatus()
-  const signedIn = useCommandAuth()
-  const locked = Boolean(status?.authEnabled) && !signedIn
+  const locked = useLocked()
   const [editing, setEditing] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
 

@@ -64,7 +64,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
    }
   },
   "/api/v1/config": {
@@ -122,7 +127,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
    }
   },
   "/api/v1/config/validate": {
@@ -162,7 +172,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
    }
   },
   "/api/v1/vehicles": {

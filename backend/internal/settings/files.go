@@ -86,7 +86,21 @@ func keepOwner(file *os.File, existing fs.FileInfo) error {
 			return err
 		}
 	}
-	return file.Chmod(existing.Mode().Perm())
+	return file.Chmod(private(existing.Mode()))
+}
+
+// private removes the access of everybody but the owner and the group, because the settings
+// hold the Tesla tokens and the login.
+func private(mode fs.FileMode) fs.FileMode { return mode.Perm() &^ 0o007 }
+
+func (s *Store) makePrivate(path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() == private(info.Mode()) {
+		return
+	}
+	if err := os.Chmod(path, private(info.Mode())); err != nil {
+		s.log.Warnf("Other users of this computer can read %s: %v", path, err)
+	}
 }
 
 func cannotBeSwapped(err error) bool {

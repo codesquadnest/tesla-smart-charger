@@ -4,8 +4,10 @@ import { Button } from '@/components/ui/Button'
 import { Input, Select } from '@/components/ui/Input'
 import { Alert } from '@/components/ui/Alert'
 import { isValidHost } from '@/lib/utils'
+import { SignInForm } from '@/components/auth/SignInForm'
 import { configApi } from '@/api/config'
 import { useConfig } from '@/hooks/useConfig'
+import { useLocked } from '@/hooks/useLocked'
 import { meterSettings } from '@/lib/onboarding'
 import { ChannelPicker, SolarBatteryFields } from '@/pages/Settings/EnergySources'
 import { CheckCircle } from 'lucide-react'
@@ -28,7 +30,8 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
   const { data: config } = useConfig()
   const attempt = useRef(0)
 
-  const canContinue = isValidHost(state.energyMonitorIp)
+  const locked = useLocked()
+  const canContinue = isValidHost(state.energyMonitorIp) && !locked
 
   const cancelCheck = () => {
     attempt.current += 1
@@ -86,6 +89,13 @@ export function Step7EnergyMonitor({ state, update, next, back }: Props) {
           Configure the device that measures your home&apos;s total power consumption.
         </p>
       </div>
+
+      {locked && (
+        <SignInForm
+          title="Sign in to continue"
+          text="Basic Auth is already set up, so checking the energy monitor requires those credentials."
+        />
+      )}
 
       <div className="card p-6 space-y-5">
         <Select

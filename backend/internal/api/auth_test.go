@@ -467,6 +467,32 @@ func TestSignInThroughTheCallback(t *testing.T) {
 	}
 }
 
+func TestOnlyTheDashboardGetsTheTokens(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.teslaSignsIn()
+	for origin, target := range map[string]string{
+		"http://192.168.0.2:8000": "http://192.168.0.2:8000", "https://home.example": "https://home.example",
+		"": "", "null": "", "file://x": "", "http://%zz": "",
+	} {
+		body, err := json.Marshal(signInBody(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/auth/start", strings.NewReader(string(body)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		state := f.send(r).want(200).JSON()["state"].(string)
+		page := f.get("/auth/callback?code=abc&state=" + state).want(200).Text
+		if !strings.Contains(page, `"target":"`+target+`"`) || !strings.Contains(page, `"access_token"`) {
+			t.Errorf("%q: %s", origin, page[strings.Index(page, `{"`):])
+		}
+	}
+	if page := f.get("/auth/callback?code=a&state=b").Text; !strings.Contains(page, `"target":"*"`) || strings.Contains(page, "access_token\"") {
+		t.Error("an error page must reach the wizard and hold no tokens")
+	}
+}
+
 func TestCallbackErrorsAreAPage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
