@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tesla Authorization</title>
+  <style>
+    *,*::before,*::after{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,sans-serif;background:#f8fafc;
+         display:flex;align-items:center;justify-content:center;min-height:100vh}
+    .card{background:#fff;border-radius:12px;padding:2.5rem 2rem;text-align:center;
+           box-shadow:0 4px 24px rgba(0,0,0,.08);max-width:340px;width:100%}
+    .spinner{width:40px;height:40px;border:4px solid #e2e8f0;
+              border-top-color:#3b82f6;border-radius:50%;
+              animation:spin .8s linear infinite;margin:0 auto 1.25rem}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    p{color:#475569;margin:0;font-size:.95rem}
+    .err{color:#dc2626}
+    .close-link{display:none;margin-top:1rem;color:#3b82f6;cursor:pointer;
+                 text-decoration:underline;font-size:.85rem}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="spinner"></div>
+    <p id="msg">Completing authorization&hellip;</p>
+    <p id="closeLink" class="close-link">Close this window</p>
+  </div>
+  <script>
+    (function() {
+      var msg = __MESSAGE__;
+      try {
+        if (window.opener) {
+          window.opener.postMessage(msg, '*');
+          // Also write tokens to the opener's URL hash as a fallback for
+          // browsers / reverse-proxy setups that block postMessage delivery.
+          try {
+            window.opener.location.hash =
+              '#tsc-oauth=' + encodeURIComponent(JSON.stringify(msg));
+          } catch(e) { /* cross-origin hash not allowed — ignore */ }
+          document.getElementById('msg').textContent = 'Done! Closing…';
+          setTimeout(function() { window.close(); }, 400);
+          // If window.close() is blocked (common in modern browsers), show
+          // a link so the user can close the popup manually after 3 seconds.
+          setTimeout(function() {
+            if (!window.closed) {
+              document.getElementById('closeLink').style.display = 'block';
+            }
+          }, 3000);
+        } else {
+          document.getElementById('msg').className = 'err';
+          document.getElementById('msg').textContent =
+            'Could not communicate with the opener window. ' +
+            'Please close this tab and try again.';
+        }
+      } catch(e) {
+        document.getElementById('msg').className = 'err';
+        document.getElementById('msg').textContent = 'Error: ' + e.message;
+      }
+    })();
+    document.getElementById('closeLink').addEventListener('click', function() {
+      window.close();
+    });
+  </script>
+</body>
+</html>
