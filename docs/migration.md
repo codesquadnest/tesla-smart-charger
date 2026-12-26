@@ -153,7 +153,7 @@ unexpected values:
    Generate a UUID with:
 
    ```bash
-   python3 -c "import uuid; print(uuid.uuid4())"
+   uuidgen
    ```
 
 4. Start the stack:

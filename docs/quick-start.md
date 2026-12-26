@@ -413,10 +413,10 @@ The energy monitor (Shelly EM poller) is enabled by the `-m` / `--monitor` flag.
 
 - **Docker:** it is **already enabled** — the image's default command is
   `tesla-smart-charger --monitor --verbose`, so no action is needed.
-- **Running directly with `uv`:** pass the flag yourself:
+- **Running without Docker:** pass the flag yourself:
 
   ```bash
-  uv run tesla-smart-charger -m
+  ./bin/tesla-smart-charger -m
   ```
 
 When consumption exceeds `homeMaxAmps`, the monitor triggers overload handling
@@ -436,7 +436,8 @@ docker compose down
 
 A `docker-compose.override.example.yml` is included for rapid development.  It
 replaces the static dashboard bundle with a live Vite dev server (port 5173)
-and runs the Python backend with `--reload`.  Copy it to the (git-ignored)
+and builds the Go backend from the source when it starts; after changing the
+backend run `docker compose restart tesla-smart-charger`.  Copy it to the (git-ignored)
 `docker-compose.override.yml`, which Compose then merges automatically:
 
 ```bash
@@ -459,11 +460,12 @@ docker compose --profile proxy up
 > Requires Docker Compose ≥ 2.24 (for the `!reset` tag used to drop the proxy
 > dependency in dev).
 
-Or run the services separately without Docker:
+Or run the services separately without Docker (needs Go 1.26 or later):
 
 ```bash
-# Terminal 1 — backend
-uv run tesla-smart-charger -m
+# Terminal 1 — backend, started in the repository folder
+go build -C backend -o ../bin/tesla-smart-charger ./cmd/tesla-smart-charger
+./bin/tesla-smart-charger -m
 
 # Terminal 2 — dashboard
 cd dashboard
@@ -496,6 +498,13 @@ In **dev**, you can avoid this entirely: the dev override keeps the proxy behind
 the `proxy` profile, so `docker compose up` starts backend + dashboard only (no
 certs needed). Add `--profile proxy` once you need the proxy — see
 [§7](#7-local-development).
+
+### After updating, the container stops with `exec: "python": executable file not found`
+
+Your `docker-compose.override.yml` was copied from an older example, which ran the
+backend with Python. Delete the file on a server, or copy the
+[current example](#7-local-development) again for development, and run
+`docker compose up -d --build`.
 
 ### Dashboard shows `502` / `/api/v1/status` fails, and onboarding "refreshes" every ~10s
 

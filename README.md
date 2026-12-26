@@ -1,9 +1,7 @@
 # Tesla Smart Charger
 
-[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tox](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/tox.yml/badge.svg)](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/tox.yml)
+[![Checks](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/checks.yml/badge.svg)](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/checks.yml)
 [![Deploy Documentation](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/docs.yml/badge.svg)](https://github.com/codesquadnest/tesla-smart-charger/actions/workflows/docs.yml)
 ![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/codesquadnest/tesla-smart-charger)
 
@@ -13,7 +11,7 @@ Dynamic charging control for one or more Tesla vehicles, using the built-in char
 
 ## What is the Tesla Smart Charger?
 
-The Tesla Smart Charger is a Python application that dynamically controls the charging of your Tesla vehicles based on your home's live power consumption. It runs on a local server, such as a Raspberry Pi, and throttles charging when your home approaches its circuit limit — so you never trip the main breaker.
+The Tesla Smart Charger is an application that dynamically controls the charging of your Tesla vehicles based on your home's live power consumption. It runs on a local server, such as a Raspberry Pi, and throttles charging when your home approaches its circuit limit — so you never trip the main breaker.
 
 ## Features (v2)
 
@@ -43,45 +41,18 @@ We welcome contributions to enhance the functionality and features of Tesla Smar
 
 1. Fork the repository.
 2. Create a new branch for your feature or bug fix.
-3. Install `uv` if you haven't already:
+3. Install [Go](https://go.dev/dl/) 1.26 or later for the backend and Node.js 22 for the dashboard.
+4. Implement your changes.
+5. Check them:
 
    ```sh
-   curl -LsSf https://astral.sh/uv/install.sh | sh
+   cd backend
+   gofmt -l . && go vet ./... && go tool staticcheck ./...
+   ./coverage.sh                  # all tests; fails below 90% coverage
+   cd ../dashboard
+   npm ci && npm run build
    ```
 
-4. Create and activate a virtual environment using `uv`:
-
-   ```sh
-   uv venv .venv
-   source .venv/bin/activate
-   ```
-
-5. Sync dependencies using `uv`:
-
-   ```sh
-   uv sync
-   ```
-
-6. Install additional Python versions if needed:
-
-   ```sh
-   uv py install <python-version>
-   ```
-
-7. Add the following to your PATH to ensure binaries can be found:
-
-   ```sh
-   export PATH="/home/$USER/.local/bin:${PATH}"
-   ```
-
-8. Run tests with `tox`:
-
-   ```sh
-   tox
-   ```
-
-9. Implement your changes.
-10. Test your changes thoroughly.
-11. Create a pull request with a clear description of your changes.
+6. Create a pull request with a clear description of your changes.
 
 **Feel free to contribute and help make Tesla Smart Charger even better!**
