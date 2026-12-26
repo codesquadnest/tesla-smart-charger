@@ -15,27 +15,27 @@ interface Props {
 }
 
 export function Step5SelectVehicles({ state, update, next, back }: Props) {
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(Boolean(state.accessToken))
   const [error, setError] = useState('')
   const [vehicles, setVehicles] = useState<TeslaVehicle[]>([])
 
-  const fetchVehicles = async () => {
+  const loadVehicles = () =>
+    authApi
+      .listVehicles(state.accessToken, state.proxyUrl, state.region)
+      .then((res) => setVehicles(res.vehicles))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Failed to fetch vehicles.'))
+      .finally(() => setLoading(false))
+
+  const fetchVehicles = () => {
     setLoading(true)
     setError('')
-    try {
-      const res = await authApi.listVehicles(state.accessToken, state.proxyUrl, state.region)
-      setVehicles(res.vehicles)
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to fetch vehicles.')
-    } finally {
-      setLoading(false)
-    }
+    void loadVehicles()
   }
 
   // Fetch once on mount. The access token is obtained in the previous step and
   // does not change while this step is shown, so there's nothing to re-fetch on.
   useEffect(() => {
-    if (state.accessToken) fetchVehicles()
+    if (state.accessToken) void loadVehicles()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (v: TeslaVehicle) => {

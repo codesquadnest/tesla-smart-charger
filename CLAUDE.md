@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Layer | Tech |
 |---|---|
 | Backend | Go 1.26 (`backend/`), standard library `net/http` |
-| Frontend | React 19, Vite, Tailwind CSS v4, React Router v7, TanStack Query v5 |
+| Frontend | React 19, Vite, Tailwind CSS v3, React Router v7, TanStack Query v5 |
 | Database | SQLite (`modernc.org/sqlite`, pure Go) |
 | Tesla API | Fleet API (Bearer token) + `tesla-http-proxy` sidecar (HTTPS + mTLS + VIN) |
 | Energy Monitor | Shelly EM (`http://{host}/status/`) |
@@ -53,6 +53,10 @@ When the main meter shows more than `homeMaxAmps`, the monitor calls
 - **408 is expected** when the car is asleep — logged at `debug` level, no error surfaced to the dashboard.
 - **Offline vehicle cache TTL**: 300s default, drops to 30s during an active overload session.
 - **`telemetry.Cache.Invalidate` bumps a per-vehicle generation counter**, and a refresh discards its result if the generation moved while it was in flight. Without this, a fetch started before a command lands after it and repopulates the cache with pre-command data for a full TTL. Any new code path that starts a refresh must carry the generation through — see `Refresh`/`refresh`.
+- **Overload sessions remember what each driver asked for** (`overload/wishes.go`): the amps and every value the app sent since, by `Vehicle.Target()`, stored in the `session_state` table. A request that the app did not send is the driver's. `Handler.Restore`, called by the monitor when there is room, raises cars that a session left low; it backs off up to an hour because asking keeps a car awake.
+- **One car must never delay another**: cars are asked and lowered in parallel (`inParallel`), a 408 or 401 is not retried, and each Tesla request opens its own connection, because a kept one that died silently made every retry fail.
+- **Files that cannot be read are never overwritten**: a damaged `system.json` or `vehicles.json` makes saves fail, and an invalid field or vehicle is ignored but kept in the file. An unreadable login fails closed (`Store.AuthUnreadable`).
+- **Password checks are limited** (`api/security.go`, `slot`): unlimited bcrypt let a flood of logins starve overload protection. The last working login is recognised without bcrypt.
 - **Energy monitor IP validation**: `POST /api/v1/test-energy-monitor` rejects loopback, link-local, multicast, and reserved IPs.
 - **OAuth flow**: redirect URI is `https://tesla.nalgascorp.org/done.html` (cannot change). A reverse proxy serves the static `done.html`. `/auth/start` uses POST (not GET) to avoid leaking `client_secret` in logs. If the reverse proxy serves a static page instead of forwarding the callback, the dashboard's Step 4 has a manual-paste fallback that extracts the OAuth code/issuer from a pasted URL.
 - **Onboarding completion is all-or-nothing**: Step 10 only flips `configured: true` after system config, vehicles, and auth all save successfully — a partial failure does not mark the app configured, so a stale status cache (not a real failure) is the usual cause of the wizard looping back to Step 1.
@@ -64,7 +68,7 @@ When the main meter shows more than `homeMaxAmps`, the monitor calls
 - **The dashboard unlocks commands per tab** — `lib/authStore.ts` keeps `base64(user:pass)` in sessionStorage, `api/client.ts` attaches it as an `Authorization` header and clears it on any 401. `GET /api/v1/status` exposes `authEnabled` so the UI can lock the controls and explain why instead of firing requests that are guaranteed to fail.
 - **Request validation answers are the ones FastAPI gave**, because the dashboard and other clients read them. `internal/api/testdata/fastapi_cases.json` was recorded from the Python backend, which no longer exists, so it cannot be recorded again. `internal/api/openapi.json` is kept by hand; a test compares its routes with the table.
 - **The container runs as root** so that files written by earlier images stay writable.
-- **Logging**: 10MB per file, 3 rotations (Docker logging driver `json-file`).
+- **Logging**: 10MB per file, 3 rotations (Docker logging driver `json-file`). Outside Docker the app also writes `tesla-smart-charger.log` (`TESLA_LOG_FILE`, empty for none), which starts again at 10 MB.
 - **CORS**: wildcard origin (`*`) is incompatible with `allow_credentials=True` in browsers; credentials are only enabled when origins are explicitly listed (see `internal/api/cors.go`); they are read once, at start.
 
 ## Conventions

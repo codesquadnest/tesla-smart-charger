@@ -75,7 +75,7 @@ export function Step8CircuitStrategy({ state, update, next, back }: Props) {
 
         <Input
           label="Max session duration (seconds)"
-          info="Maximum time a supervised overload session can run before ending. Prevents the car from staying stuck at a reduced limit if overload persists."
+          info="Maximum time a supervised overload session can run before ending. If the car is still at lower amps by then, they are raised again once the home has room."
           type="number"
           min={60}
           max={3600}

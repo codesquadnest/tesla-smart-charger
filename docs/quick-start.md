@@ -138,7 +138,13 @@ that the container has no such file (there is no history yet). Skip these steps
 if `data/tesla_smart_charger.db` already exists, because the copy would
 overwrite it.
 
-Then update:
+**Is there a `docker-compose.override.yml`?** Older examples of it start the
+backend with Python, which is gone, and then the app does not start and nothing
+protects your home. Delete it on a server. For development, copy the
+[current example](#7-local-development) again.
+
+Then update. On a small server the first build takes several minutes, and 1 GB
+of memory may need swap space:
 
 ```bash
 git pull
@@ -192,8 +198,8 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 |---------|-------------|
 | `region` | Tesla Fleet API region: `eu`, `na`, or `ap`. Matches your vehicle's market. |
 | `voltage` | Home grid voltage (V). Used to convert power (watts) to current (amps). |
-| `hostIp` | IP address the API server binds to. |
-| `apiPort` | TCP port the API server listens on. |
+| `hostIp` | Kept for older clients; the app does not use it. |
+| `apiPort` | Kept for older clients. The port is set with `-p`, or in `docker-compose.yaml`. |
 
 ### Energy Monitor
 
@@ -213,7 +219,7 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 | `sleepTimeSecs` | Seconds between adjustment steps during an overload event. Lower values react faster but may cause more API calls. |
 | `downStepPercentage` | First-response factor when overload is detected (0.1–1.0). Current charge amps are multiplied by this (e.g. 0.5 = halve). |
 | `upStepPercentage` | Factor used when ramping charge back up after overload clears (0.0–1.0). Applied to the amp range (max - min). |
-| `maxSessionDuration` | Maximum seconds a supervised overload session can run before automatically ending. Prevents the car from staying stuck at a reduced limit. |
+| `maxSessionDuration` | Maximum seconds a supervised overload session can run before automatically ending. If the car is still at lower amps by then, they are raised again once the home has room. |
 
 ### Per-Vehicle (configured in `config/vehicles.json`)
 
@@ -332,13 +338,16 @@ needs a VIN; add a missing one under **Vehicles → Edit**.
 ### Manual amps and overload protection
 
 - During an overload session, manual amps are refused.
-- Once consumption is back under the limit, the session tries to raise the amps
-  step by step, up to what each car was set to when the session took it over.
-- **The previous amps do not always come back, so check them after a session.**
-  The car stays at the lowered amps if the session ends first: the overload
-  outlasts `maxSessionDuration`, every car is already at its minimum, charging
-  stops, the energy monitor cannot be read, or the app restarts. A later session
-  then treats the lowered value as the one to return to.
+- Once consumption is back under the limit, the session raises the amps step by
+  step, up to what each car was set to. The cars share the room that is left, and
+  1 A stays free, so raising them does not cause the next overload.
+- If a session ends before that, for example because the overload lasts long or
+  the energy monitor cannot be read, the app remembers the amps and raises them
+  later. It also remembers them over a restart. A car that is not charging then is
+  asked again at growing intervals, up to an hour.
+- Amps that you set in the vehicle app replace the remembered ones. The one
+  exception is a value that the session itself had set: the app cannot tell the
+  two apart, so it raises the car again. Set the amps in the dashboard instead.
 - Outside a session, a manual value can still push the house over
   `homeMaxAmps`. The energy monitor then starts a session and lowers it, but
   never below the vehicle's `chargerMinAmps`. If the house is still over the
@@ -498,6 +507,14 @@ In **dev**, you can avoid this entirely: the dev override keeps the proxy behind
 the `proxy` profile, so `docker compose up` starts backend + dashboard only (no
 certs needed). Add `--profile proxy` once you need the proxy — see
 [§7](#7-local-development).
+
+### The dashboard says that `system.json` or `vehicles.json` cannot be read
+
+The file is damaged, for example by a mistake in a manual edit. The app then uses
+default settings, refuses commands and changes, and never writes to that file, so
+nothing in it is lost. Correct the file, or delete it to start over, and run
+`docker compose restart tesla-smart-charger`. If only one value is invalid, the
+rest of the file is still used and the dashboard names the value.
 
 ### After updating, the container stops with `exec: "python": executable file not found`
 
