@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle, Info, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle, Info, X, XCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ReactNode } from 'react'
 
@@ -28,20 +28,32 @@ export function Alert({
   title,
   children,
   className,
+  onDismiss,
 }: {
   type?: AlertType
   title?: string
   children: ReactNode
   className?: string
+  onDismiss?: () => void
 }) {
   const s = styles[type]
   return (
     <div className={cn('flex gap-3 p-4 rounded-lg border text-sm', s.wrapper, className)}>
       <span className="mt-0.5 shrink-0">{s.icon}</span>
-      <div>
+      <div className="min-w-0 flex-1">
         {title && <p className="font-medium mb-0.5">{title}</p>}
         <div>{children}</div>
       </div>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          className="-m-2 shrink-0 self-start p-2 opacity-60 hover:opacity-100"
+          onClick={onDismiss}
+        >
+          <X size={16} />
+        </button>
+      )}
     </div>
   )
 }

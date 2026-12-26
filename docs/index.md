@@ -5,7 +5,7 @@ charger and the Tesla Fleet API.
 
 ## What is the Tesla Smart Charger?
 
-Tesla Smart Charger is a Python application that dynamically controls the
+Tesla Smart Charger is an application that dynamically controls the
 charging of your Tesla vehicles based on your home's live power consumption.
 It runs on a local server (such as a Raspberry Pi) and throttles charging when
 your home approaches its circuit limit, so you never trip the main breaker.

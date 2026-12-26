@@ -18,7 +18,7 @@ If you are setting up for the first time, follow the
 | OAuth | Manual `curl` token exchange | Built-in OAuth 2.0 + PKCE wizard (popup flow) |
 | Dashboard | Basic status page | Full React SPA — Dashboard, Vehicles, History, Settings |
 | Docker volumes | `./config.json:/app/config.json` bind-mount | `./config:/app/config` and `./data:/app/data` directories |
-| Token refresh | Single cron job | Per-vehicle cron, one thread per vehicle |
+| Token refresh | Single cron job | One background job for all vehicles |
 | Overload strategy | Single vehicle, fixed downstep | Multi-vehicle: **proportional** or **priority** |
 
 ---
@@ -39,15 +39,15 @@ git pull origin main
 
 ### Step 3 — Update `docker-compose.yaml` volume mounts
 
-v1 mapped a single file; v2 maps two directories.  Replace the old mount:
+v1 mapped a single file; v2 maps two directories.  The old mount was:
 
 ```yaml
-# ❌ v1 — remove this
+# v1
 volumes:
   - ./config.json:/app/config.json
 ```
 
-with the v2 mounts (already present if you pulled the updated
+Use the v2 mounts (already present if you pulled the updated
 `docker-compose.yaml`):
 
 ```yaml
@@ -57,6 +57,18 @@ volumes:
   - ./data:/app/data
   - ./certs:/app/certs:ro
 ```
+
+For the first start only, the app must also see your old file.  Create a
+`docker-compose.override.yml` with:
+
+```yaml
+services:
+  tesla-smart-charger:
+    volumes:
+      - ./config.json:/app/config.json:ro
+```
+
+Delete that file again once `config/system.json` exists.
 
 ### Step 4 — Rebuild and start
 
@@ -85,7 +97,8 @@ not yet exist — it **automatically migrates** your settings:
   not shown.
 
 Migration is a **read-only** operation on `config.json` — the original file is
-not deleted or modified.
+not deleted or modified.  The example `config.json` from the repository is
+ignored, and an existing `config/vehicles.json` is kept.
 
 > **Note:** `region` defaults to `eu` and `voltage` to `230` V during migration.
 > If you are outside the EU, review these in **Settings** afterwards.
@@ -153,7 +166,7 @@ unexpected values:
    Generate a UUID with:
 
    ```bash
-   python3 -c "import uuid; print(uuid.uuid4())"
+   uuidgen
    ```
 
 4. Start the stack:

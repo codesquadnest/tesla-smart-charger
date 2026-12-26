@@ -1,5 +1,5 @@
-// Shared API types — mirror the Pydantic models in tesla_smart_charger/models.py
-// and the JSON returned by the FastAPI routes.
+// Shared API types — mirror backend/internal/settings/models.go and the JSON
+// returned by the routes in backend/internal/api.
 
 export type Region = 'eu' | 'na' | 'ap'
 export type OverloadStrategyType = 'proportional' | 'priority'

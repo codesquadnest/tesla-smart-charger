@@ -1,0 +1,2946 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Tesla Smart Charger",
+  "version": "2.0.0"
+ },
+ "paths": {
+  "/api/v1/status": {
+   "get": {
+    "tags": [
+     "status"
+    ],
+    "summary": "Get Status",
+    "description": "Return overall system status including live vehicle states.",
+    "operationId": "get_status_api_v1_status_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SystemStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/test-energy-monitor": {
+   "post": {
+    "tags": [
+     "config"
+    ],
+    "summary": "Test Energy Monitor",
+    "description": "Test connectivity to an energy monitor device.\n\nMakes a server-side request (no CORS restrictions) and returns whether the\ndevice responded, how many channels it has, and each channel's power.",
+    "operationId": "test_energy_monitor_api_v1_test_energy_monitor_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TestEnergyMonitorBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/config": {
+   "get": {
+    "tags": [
+     "config"
+    ],
+    "summary": "Get Config",
+    "description": "Return the current system configuration (auth credentials are redacted).",
+    "operationId": "get_config_api_v1_config_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "config"
+    ],
+    "summary": "Update Config",
+    "description": "Merge provided fields into the system configuration and persist.",
+    "operationId": "update_config_api_v1_config_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SystemConfigUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/config/validate": {
+   "post": {
+    "tags": [
+     "config"
+    ],
+    "summary": "Validate Config",
+    "description": "Run the checks of ``POST /config`` without saving anything.",
+    "operationId": "validate_config_api_v1_config_validate_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SystemConfigUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles": {
+   "get": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "List Vehicles",
+    "description": "List all configured vehicles, with tokens redacted.",
+    "operationId": "list_vehicles_api_v1_vehicles_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "Add Vehicle",
+    "description": "Add a managed vehicle.\n\nA VIN that already exists is refused with 409, or updated when\n``updateExisting`` is set.",
+    "operationId": "add_vehicle_api_v1_vehicles_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VehicleCreate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}": {
+   "get": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "Get Vehicle",
+    "description": "Return a single vehicle by id, with tokens redacted.",
+    "operationId": "get_vehicle_api_v1_vehicles__vehicle_id__get",
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "Patch Vehicle",
+    "description": "Apply a partial update to a vehicle's configuration.",
+    "operationId": "patch_vehicle_api_v1_vehicles__vehicle_id__patch",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VehicleUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "Delete Vehicle",
+    "description": "Remove a vehicle from the configuration.",
+    "operationId": "delete_vehicle_api_v1_vehicles__vehicle_id__delete",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/tesla-vehicles": {
+   "get": {
+    "tags": [
+     "vehicles"
+    ],
+    "summary": "List Tesla Vehicles",
+    "description": "Fetch the list of Tesla vehicles linked to the given vehicle's OAuth token.\n\nUseful for onboarding: select a vehicle from the account.",
+    "operationId": "list_tesla_vehicles_api_v1_vehicles__vehicle_id__tesla_vehicles_get",
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/wake": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Wake Vehicle",
+    "description": "Ask Tesla to wake a vehicle.\n\nReturns as soon as Tesla accepts the request — the car takes a few more\nseconds to actually come online.",
+    "operationId": "wake_vehicle_api_v1_vehicles__vehicle_id__wake_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge-limit": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Set Charge Limit",
+    "description": "Set a vehicle's target state of charge.",
+    "operationId": "set_charge_limit_api_v1_vehicles__vehicle_id__charge_limit_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ChargeLimitBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/refresh": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Refresh Vehicle",
+    "description": "Force a telemetry refetch for a vehicle.\n\nNon-blocking: drops the cached entry and starts a background fetch, so\nfresh data arrives on a subsequent poll rather than in this response.",
+    "operationId": "refresh_vehicle_api_v1_vehicles__vehicle_id__refresh_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge/start": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Start Charge",
+    "description": "Start charging the vehicle.",
+    "operationId": "start_charge_api_v1_vehicles__vehicle_id__charge_start_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge/stop": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Stop Charge",
+    "description": "Stop charging the vehicle.",
+    "operationId": "stop_charge_api_v1_vehicles__vehicle_id__charge_stop_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge-amps": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Set Charge Amps",
+    "description": "Manually set a vehicle's charging amps.\n\nLimited to the vehicle's configured charger range.  Refused with 409 while\nan overload session owns the charging amps, and for disabled vehicles,\nwhich overload handling skips.  ``overloadProtection`` tells the caller\nwhether anything will lower the value if the home exceeds its limit.",
+    "operationId": "set_charge_amps_api_v1_vehicles__vehicle_id__charge_amps_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ChargeAmpsBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge-port/open": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Open Charge Port",
+    "description": "Open the charge port, releasing a plugged-in connector.",
+    "operationId": "open_charge_port_api_v1_vehicles__vehicle_id__charge_port_open_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/charge-port/close": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Close Charge Port",
+    "description": "Close the charge port.",
+    "operationId": "close_charge_port_api_v1_vehicles__vehicle_id__charge_port_close_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/climate/start": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Start Climate",
+    "description": "Start climate preconditioning.",
+    "operationId": "start_climate_api_v1_vehicles__vehicle_id__climate_start_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/climate/stop": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Stop Climate",
+    "description": "Stop climate preconditioning.",
+    "operationId": "stop_climate_api_v1_vehicles__vehicle_id__climate_stop_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/doors/lock": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Lock Doors",
+    "description": "Lock the vehicle.",
+    "operationId": "lock_doors_api_v1_vehicles__vehicle_id__doors_lock_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/doors/unlock": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Unlock Doors",
+    "description": "Unlock the vehicle.",
+    "operationId": "unlock_doors_api_v1_vehicles__vehicle_id__doors_unlock_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/flash-lights": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Flash Lights",
+    "description": "Flash the headlights.",
+    "operationId": "flash_lights_api_v1_vehicles__vehicle_id__flash_lights_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/vehicles/{vehicle_id}/sentry-mode": {
+   "post": {
+    "tags": [
+     "commands"
+    ],
+    "summary": "Set Sentry Mode",
+    "description": "Turn Sentry Mode on or off.",
+    "operationId": "set_sentry_mode_api_v1_vehicles__vehicle_id__sentry_mode_post",
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "vehicle_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Vehicle Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SentryModeBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/start": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Auth Start",
+    "description": "Build the Tesla OAuth 2.0 authorization URL (PKCE).\n\nThe caller should redirect the user's browser to the returned ``auth_url``.",
+    "operationId": "auth_start_auth_start_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AuthStartBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/callback": {
+   "get": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Auth Callback",
+    "description": "OAuth callback — exchanges the authorization code for access/refresh tokens.\n\nTesla redirects the user's browser here after they approve access.  This\nendpoint performs the server-side token exchange and then returns a tiny\nHTML page that posts the result to the opener window (the onboarding\nwizard) via ``window.postMessage`` and closes itself.",
+    "operationId": "auth_callback_auth_callback_get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "State"
+      }
+     },
+     {
+      "name": "issuer",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Issuer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/done.html": {
+   "get": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Auth Callback Done",
+    "description": "Alias of /auth/callback for custom-configured Tesla redirect URIs.",
+    "operationId": "auth_callback_done_done_html_get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "State"
+      }
+     },
+     {
+      "name": "issuer",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Issuer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/result/{state}": {
+   "get": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Get Auth Result",
+    "description": "Retrieve a completed OAuth result by state token.\n\nThis is the manual fallback: when the popup's postMessage / hash delivery\nfails, the user can paste the callback URL into the main window; the\nfrontend extracts the ``state`` and calls this endpoint to retrieve the\ntokens that were stored after the successful token exchange.",
+    "operationId": "get_auth_result_auth_result__state__get",
+    "parameters": [
+     {
+      "name": "state",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "State"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/exchange": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Exchange Auth Code",
+    "description": "Manually exchange an authorization code for tokens.\n\nUsed with the pasted callback URL from the popup as the manual fallback\nfor when the user's reverse proxy serves a static file at the redirect\nURI path (e.g. ``/done.html``) instead of forwarding the request to the\nbackend.  The user copies the callback URL\nfrom the popup's address bar and pastes it into the main window; the\nfrontend extracts ``code`` and ``state`` and calls this endpoint.",
+    "operationId": "exchange_auth_code_auth_exchange_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OAuthExchangeBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/vehicles": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "List Oauth Vehicles",
+    "description": "Return the list of Tesla vehicles accessible with the provided token.\n\nUsed during onboarding to let the user pick vehicles to manage.\n\nCredentials are sent in the request body (never the query string) to avoid\nleaking the access token into access logs / proxy caches.",
+    "operationId": "list_oauth_vehicles_auth_vehicles_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OAuthVehiclesBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth/setup": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Setup Auth",
+    "description": "Enable or disable HTTP Basic Auth and optionally set credentials.\n\nOpen for first-time setup; afterwards the current credentials are required.\nIf only an overload token is in place, first-time setup needs that token,\nsince whoever sets the credentials can then replace it.",
+    "operationId": "setup_auth_api_v1_auth_setup_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AuthSetupBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
+   }
+  },
+  "/api/v1/auth/verify": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Verify Auth",
+    "description": "Verify a username/password against the stored hash. Returns 200 or 401.",
+    "operationId": "verify_auth_api_v1_auth_verify_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AuthVerifyBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/auth/overload-token": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Generate Overload Token",
+    "description": "Return a new token once.  It has no effect until it is activated.\n\nIf the response is lost or never read, the current setup therefore keeps\nworking.",
+    "operationId": "generate_overload_token_api_v1_auth_overload_token_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OverloadTokenBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
+   }
+  },
+  "/api/v1/auth/overload-token/activate": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Activate Overload Token",
+    "description": "Require the generated token from now on, replacing any earlier one.",
+    "operationId": "activate_overload_token_api_v1_auth_overload_token_activate_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OverloadTokenActivateBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
+   }
+  },
+  "/api/v1/auth/overload-token/disable": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Disable Overload Token",
+    "description": "Open ``/overload`` again and forget the token.\n\nWith ``onlyToken``, nothing changes unless that token is the current one.",
+    "operationId": "disable_overload_token_api_v1_auth_overload_token_disable_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OverloadTokenDisableBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "HTTPBasic": []
+     }
+    ]
+   }
+  },
+  "/api/v1/history": {
+   "get": {
+    "tags": [
+     "history"
+    ],
+    "summary": "Get History",
+    "description": "Return filtered overload event history.",
+    "operationId": "get_history_api_v1_history_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "description": "Maximum records to return",
+       "default": 50,
+       "title": "Limit"
+      },
+      "description": "Maximum records to return"
+     },
+     {
+      "name": "vehicle_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Filter by vehicle UUID",
+       "default": "",
+       "title": "Vehicle Id"
+      },
+      "description": "Filter by vehicle UUID"
+     },
+     {
+      "name": "from_date",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Lower bound (YYYY-MM-DD HH:MM:SS)",
+       "default": "",
+       "title": "From Date"
+      },
+      "description": "Lower bound (YYYY-MM-DD HH:MM:SS)"
+     },
+     {
+      "name": "to_date",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "Upper bound (YYYY-MM-DD HH:MM:SS)",
+       "default": "",
+       "title": "To Date"
+      },
+      "description": "Upper bound (YYYY-MM-DD HH:MM:SS)"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/history/{num_records}": {
+   "get": {
+    "tags": [
+     "history"
+    ],
+    "summary": "Get History Legacy",
+    "description": "Return the most recent overload event records (legacy, unfiltered).",
+    "operationId": "get_history_legacy_api_v1_history__num_records__get",
+    "parameters": [
+     {
+      "name": "num_records",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer",
+       "title": "Num Records"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/overload": {
+   "get": {
+    "summary": "Overload",
+    "description": "Trigger an overload handling session.\n\nFor external callers such as another meter or a manual test; the energy\nmonitor cron calls the handler directly.  Needs the overload token if one is\nenabled.",
+    "operationId": "overload_overload_get",
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "token",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "For callers that cannot send headers.",
+       "title": "Token"
+      },
+      "description": "For callers that cannot send headers."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/underload": {
+   "post": {
+    "summary": "Underload",
+    "description": "Return a placeholder response for the not-yet-implemented underload endpoint.",
+    "operationId": "underload_underload_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/": {
+   "get": {
+    "summary": "Serve Index",
+    "description": "Serve the React SPA entry point.",
+    "operationId": "serve_index__get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/{full_path}": {
+   "get": {
+    "summary": "Spa Catch All",
+    "description": "Catch-all for React Router client-side navigation.",
+    "operationId": "spa_catch_all__full_path__get",
+    "parameters": [
+     {
+      "name": "full_path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Full Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "AuthSetupBody": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled"
+     },
+     "username": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Username"
+     },
+     "password": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Password"
+     },
+     "currentOverloadToken": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Currentoverloadtoken"
+     }
+    },
+    "type": "object",
+    "required": [
+     "enabled"
+    ],
+    "title": "AuthSetupBody",
+    "description": "Body for /api/v1/auth/setup — enable/disable Basic Auth and credentials."
+   },
+   "AuthStartBody": {
+    "properties": {
+     "client_id": {
+      "type": "string",
+      "title": "Client Id"
+     },
+     "client_secret": {
+      "type": "string",
+      "title": "Client Secret",
+      "default": ""
+     },
+     "redirect_uri": {
+      "type": "string",
+      "title": "Redirect Uri"
+     },
+     "proxy_url": {
+      "type": "string",
+      "title": "Proxy Url"
+     },
+     "region": {
+      "type": "string",
+      "title": "Region",
+      "default": "eu"
+     }
+    },
+    "type": "object",
+    "required": [
+     "client_id",
+     "redirect_uri",
+     "proxy_url"
+    ],
+    "title": "AuthStartBody",
+    "description": "Body for /auth/start.\n\nCredentials are sent in the POST body to avoid leaking the client_secret\ninto server access logs, browser history, or proxies."
+   },
+   "AuthVerifyBody": {
+    "properties": {
+     "username": {
+      "type": "string",
+      "title": "Username"
+     },
+     "password": {
+      "type": "string",
+      "title": "Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "username",
+     "password"
+    ],
+    "title": "AuthVerifyBody",
+    "description": "Body for /api/v1/auth/verify — a username/password to check."
+   },
+   "ChargeAmpsBody": {
+    "properties": {
+     "amps": {
+      "type": "integer",
+      "title": "Amps"
+     }
+    },
+    "type": "object",
+    "required": [
+     "amps"
+    ],
+    "title": "ChargeAmpsBody",
+    "description": "Body for manually setting a vehicle's charging amps."
+   },
+   "ChargeLimitBody": {
+    "properties": {
+     "percent": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 50.0,
+      "title": "Percent"
+     }
+    },
+    "type": "object",
+    "required": [
+     "percent"
+    ],
+    "title": "ChargeLimitBody",
+    "description": "Body for setting a vehicle's target state of charge."
+   },
+   "EnergySourceConfig": {
+    "properties": {
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "type": {
+      "$ref": "#/components/schemas/EnergySourceType",
+      "default": "shelly_em"
+     },
+     "ip": {
+      "type": "string",
+      "title": "Ip",
+      "default": ""
+     },
+     "channels": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array",
+      "title": "Channels"
+     },
+     "invert": {
+      "type": "boolean",
+      "title": "Invert",
+      "default": false
+     }
+    },
+    "type": "object",
+    "title": "EnergySourceConfig",
+    "description": "Meter assignment for one optional power source.\n\nAfter ``invert`` is applied, solar is positive when generating and the\nbattery is positive when discharging, negative when charging."
+   },
+   "EnergySourceType": {
+    "type": "string",
+    "enum": [
+     "shelly_em",
+     "shelly_gen2_em1",
+     "shelly_gen2_em"
+    ],
+    "title": "EnergySourceType",
+    "description": "Supported meters for the optional solar and battery sources."
+   },
+   "EnergyStatus": {
+    "properties": {
+     "grid": {
+      "$ref": "#/components/schemas/PowerReading"
+     },
+     "solar": {
+      "$ref": "#/components/schemas/PowerReading"
+     },
+     "battery": {
+      "$ref": "#/components/schemas/PowerReading"
+     },
+     "home": {
+      "$ref": "#/components/schemas/PowerReading"
+     }
+    },
+    "type": "object",
+    "required": [
+     "grid",
+     "solar",
+     "battery",
+     "home"
+    ],
+    "title": "EnergyStatus",
+    "description": "Power flows around the home, in watts.\n\nGrid is positive when importing, solar when generating, battery when\ndischarging.  ``home`` is derived from the other three."
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "type": "array",
+      "title": "Detail"
+     }
+    },
+    "type": "object",
+    "title": "HTTPValidationError"
+   },
+   "OAuthExchangeBody": {
+    "properties": {
+     "code": {
+      "type": "string",
+      "title": "Code"
+     },
+     "state": {
+      "type": "string",
+      "title": "State"
+     },
+     "issuer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Issuer"
+     }
+    },
+    "type": "object",
+    "required": [
+     "code",
+     "state"
+    ],
+    "title": "OAuthExchangeBody",
+    "description": "Body for /auth/exchange — a pasted OAuth callback's code and state."
+   },
+   "OAuthVehiclesBody": {
+    "properties": {
+     "access_token": {
+      "type": "string",
+      "title": "Access Token"
+     },
+     "proxy_url": {
+      "type": "string",
+      "title": "Proxy Url"
+     },
+     "region": {
+      "type": "string",
+      "title": "Region",
+      "default": "eu"
+     }
+    },
+    "type": "object",
+    "required": [
+     "access_token",
+     "proxy_url"
+    ],
+    "title": "OAuthVehiclesBody",
+    "description": "Body for /auth/vehicles — credentials to list vehicles with."
+   },
+   "OverloadStrategy": {
+    "type": "string",
+    "enum": [
+     "proportional",
+     "priority"
+    ],
+    "title": "OverloadStrategy",
+    "description": "Strategy for distributing load reduction across multiple vehicles."
+   },
+   "OverloadTokenActivateBody": {
+    "properties": {
+     "currentToken": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Currenttoken"
+     },
+     "token": {
+      "type": "string",
+      "title": "Token"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token"
+    ],
+    "title": "OverloadTokenActivateBody",
+    "description": "Body for activating a generated overload token."
+   },
+   "OverloadTokenBody": {
+    "properties": {
+     "currentToken": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Currenttoken"
+     }
+    },
+    "type": "object",
+    "title": "OverloadTokenBody",
+    "description": "Body for generating or disabling the overload token."
+   },
+   "OverloadTokenDisableBody": {
+    "properties": {
+     "currentToken": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Currenttoken"
+     },
+     "onlyToken": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Onlytoken"
+     }
+    },
+    "type": "object",
+    "title": "OverloadTokenDisableBody",
+    "description": "Body for disabling the overload token, optionally only a given one."
+   },
+   "PowerReading": {
+    "properties": {
+     "state": {
+      "type": "string",
+      "title": "State"
+     },
+     "watts": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Watts"
+     },
+     "ageSecs": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agesecs"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     }
+    },
+    "type": "object",
+    "required": [
+     "state"
+    ],
+    "title": "PowerReading",
+    "description": "One power value with its freshness; ``watts`` is None when unusable."
+   },
+   "SentryModeBody": {
+    "properties": {
+     "on": {
+      "type": "boolean",
+      "title": "On"
+     }
+    },
+    "type": "object",
+    "required": [
+     "on"
+    ],
+    "title": "SentryModeBody",
+    "description": "Body for switching Sentry Mode."
+   },
+   "SystemConfigUpdate": {
+    "properties": {
+     "homeMaxAmps": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Homemaxamps"
+     },
+     "voltage": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Voltage"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/TeslaRegion"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "energyMonitorIp": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energymonitorip"
+     },
+     "energyMonitorType": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energymonitortype"
+     },
+     "energyMonitorChannels": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Energymonitorchannels"
+     },
+     "solarSource": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnergySourceConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "batterySource": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnergySourceConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sleepTimeSecs": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sleeptimesecs"
+     },
+     "downStepPercentage": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Downsteppercentage"
+     },
+     "upStepPercentage": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Upsteppercentage"
+     },
+     "overloadStrategy": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OverloadStrategy"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "maxSessionDuration": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Maxsessionduration"
+     },
+     "hostIp": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hostip"
+     },
+     "apiPort": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Apiport"
+     },
+     "configured": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Configured"
+     }
+    },
+    "type": "object",
+    "title": "SystemConfigUpdate",
+    "description": "Partial system config update body — all fields optional."
+   },
+   "SystemStatus": {
+    "properties": {
+     "configured": {
+      "type": "boolean",
+      "title": "Configured"
+     },
+     "monitorActive": {
+      "type": "boolean",
+      "title": "Monitoractive"
+     },
+     "overloadActive": {
+      "type": "boolean",
+      "title": "Overloadactive"
+     },
+     "authEnabled": {
+      "type": "boolean",
+      "title": "Authenabled",
+      "default": false
+     },
+     "overloadProtection": {
+      "type": "boolean",
+      "title": "Overloadprotection",
+      "default": false
+     },
+     "currentConsumptionAmps": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Currentconsumptionamps"
+     },
+     "homeMaxAmps": {
+      "type": "number",
+      "title": "Homemaxamps"
+     },
+     "region": {
+      "type": "string",
+      "title": "Region"
+     },
+     "voltage": {
+      "type": "number",
+      "title": "Voltage"
+     },
+     "energy": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnergyStatus"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "configWarnings": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Configwarnings"
+     },
+     "vehicles": {
+      "items": {
+       "$ref": "#/components/schemas/VehicleStatus"
+      },
+      "type": "array",
+      "title": "Vehicles"
+     }
+    },
+    "type": "object",
+    "required": [
+     "configured",
+     "monitorActive",
+     "overloadActive",
+     "homeMaxAmps",
+     "region",
+     "voltage"
+    ],
+    "title": "SystemStatus",
+    "description": "Overall system status returned by GET /api/v1/status."
+   },
+   "TeslaRegion": {
+    "type": "string",
+    "enum": [
+     "eu",
+     "na",
+     "ap"
+    ],
+    "title": "TeslaRegion",
+    "description": "Supported Tesla Fleet API regions."
+   },
+   "TestEnergyMonitorBody": {
+    "properties": {
+     "ip": {
+      "type": "string",
+      "title": "Ip"
+     },
+     "type": {
+      "type": "string",
+      "title": "Type",
+      "default": "shelly_em"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ip"
+    ],
+    "title": "TestEnergyMonitorBody",
+    "description": "Body for testing an energy monitor connection."
+   },
+   "ValidationError": {
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Location"
+     },
+     "msg": {
+      "type": "string",
+      "title": "Message"
+     },
+     "type": {
+      "type": "string",
+      "title": "Error Type"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "ctx": {
+      "type": "object",
+      "title": "Context"
+     }
+    },
+    "type": "object",
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError"
+   },
+   "VehicleCreate": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name",
+      "default": ""
+     },
+     "vin": {
+      "type": "string",
+      "title": "Vin"
+     },
+     "teslaVehicleId": {
+      "type": "string",
+      "title": "Teslavehicleid"
+     },
+     "teslaAccessToken": {
+      "type": "string",
+      "title": "Teslaaccesstoken"
+     },
+     "teslaRefreshToken": {
+      "type": "string",
+      "title": "Teslarefreshtoken"
+     },
+     "teslaHttpProxy": {
+      "type": "string",
+      "title": "Teslahttpproxy"
+     },
+     "teslaClientId": {
+      "type": "string",
+      "title": "Teslaclientid"
+     },
+     "region": {
+      "type": "string",
+      "title": "Region",
+      "default": "eu"
+     },
+     "chargerMaxAmps": {
+      "type": "number",
+      "title": "Chargermaxamps",
+      "default": 25.0
+     },
+     "chargerMinAmps": {
+      "type": "number",
+      "title": "Chargerminamps",
+      "default": 6.0
+     },
+     "priority": {
+      "type": "integer",
+      "title": "Priority",
+      "default": 1
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": true
+     },
+     "updateExisting": {
+      "type": "boolean",
+      "title": "Updateexisting",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "vin",
+     "teslaVehicleId",
+     "teslaAccessToken",
+     "teslaRefreshToken",
+     "teslaHttpProxy",
+     "teslaClientId"
+    ],
+    "title": "VehicleCreate",
+    "description": "Body for adding a new vehicle."
+   },
+   "VehicleStatus": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "vin": {
+      "type": "string",
+      "title": "Vin"
+     },
+     "teslaVehicleId": {
+      "type": "string",
+      "title": "Teslavehicleid"
+     },
+     "teslaHttpProxy": {
+      "type": "string",
+      "title": "Teslahttpproxy"
+     },
+     "chargerMaxAmps": {
+      "type": "number",
+      "title": "Chargermaxamps"
+     },
+     "chargerMinAmps": {
+      "type": "number",
+      "title": "Chargerminamps"
+     },
+     "priority": {
+      "type": "integer",
+      "title": "Priority"
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled"
+     },
+     "online": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Online"
+     },
+     "chargingState": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargingstate"
+     },
+     "chargerActualCurrent": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargeractualcurrent"
+     },
+     "batteryLevel": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Batterylevel"
+     },
+     "chargeLimitSoc": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargelimitsoc"
+     },
+     "chargeCurrentRequest": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargecurrentrequest"
+     },
+     "minutesToFullCharge": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Minutestofullcharge"
+     },
+     "chargePortOpen": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargeportopen"
+     },
+     "climateOn": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Climateon"
+     },
+     "pending": {
+      "type": "boolean",
+      "title": "Pending",
+      "default": false
+     },
+     "telemetryAgeSecs": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Telemetryagesecs"
+     },
+     "refreshing": {
+      "type": "boolean",
+      "title": "Refreshing",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "vin",
+     "teslaVehicleId",
+     "teslaHttpProxy",
+     "chargerMaxAmps",
+     "chargerMinAmps",
+     "priority",
+     "enabled"
+    ],
+    "title": "VehicleStatus",
+    "description": "Live status for a vehicle, merged with its config."
+   },
+   "VehicleUpdate": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "vin": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[A-HJ-NPR-Z0-9]{17}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Vin"
+     },
+     "chargerMaxAmps": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargermaxamps"
+     },
+     "chargerMinAmps": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chargerminamps"
+     },
+     "priority": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Priority"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled"
+     },
+     "teslaHttpProxy": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Teslahttpproxy"
+     },
+     "teslaClientId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Teslaclientid"
+     }
+    },
+    "type": "object",
+    "title": "VehicleUpdate",
+    "description": "Partial vehicle update — all fields optional."
+   }
+  },
+  "securitySchemes": {
+   "HTTPBasic": {
+    "type": "http",
+    "scheme": "basic"
+   },
+   "HTTPBearer": {
+    "type": "http",
+    "scheme": "bearer"
+   }
+  }
+ }
+}

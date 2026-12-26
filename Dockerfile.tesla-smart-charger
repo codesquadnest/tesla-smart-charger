@@ -1,9 +1,4 @@
-# Description: Dockerfile for the tesla-smart-charger application (v2)
-# Builds the React dashboard first, then packages the Python app.
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Stage 1 — Build the React dashboard
-# ──────────────────────────────────────────────────────────────────────────────
+# Stage 1 — React dashboard
 FROM node:22-slim AS dashboard-builder
 
 WORKDIR /dashboard
@@ -12,49 +7,44 @@ COPY dashboard/package*.json ./
 RUN npm ci --silent
 
 COPY dashboard/ ./
-RUN npm run build
+RUN npm run build \
+    && find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' \) -exec gzip -9 -k {} +
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Stage 2 — Build the Python package
-# ──────────────────────────────────────────────────────────────────────────────
-FROM ghcr.io/astral-sh/uv:debian AS python-builder
+# Stage 2 — Go backend
+FROM golang:1.26.12-alpine AS backend-builder
 
-WORKDIR /app
+WORKDIR /backend
 
-COPY pyproject.toml pyproject.toml
-COPY tesla_smart_charger tesla_smart_charger
-COPY README.md README.md
-COPY certs certs
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+# SQLite takes minutes to compile on a small server, so it has a layer of its own that
+# survives changes to the app.
+RUN CGO_ENABLED=0 go build -trimpath modernc.org/sqlite golang.org/x/crypto/bcrypt
 
-# Copy built dashboard into the expected location
-COPY --from=dashboard-builder /dashboard/dist /app/dashboard/dist
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tesla-smart-charger ./cmd/tesla-smart-charger
 
-RUN uv build
+# Stage 3 — runtime. It runs as root, like the earlier images, so that the files
+# they wrote in the config and data volumes stay writable.
+FROM alpine:3.23
 
-# Remove private key artefacts
-RUN rm -f /app/certs/private-key.pem /app/certs/public-key.pem
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Stage 3 — Final runtime image
-# ──────────────────────────────────────────────────────────────────────────────
-FROM python:3.13-slim
+RUN apk add --no-cache ca-certificates && mkdir -p /app/config /app/data /app/certs
 
 ENV TZ=Europe/Lisbon
-ENV API_PORT=8000
 ENV TESLA_CERTS_DIR=/app/certs
 ENV TESLA_DATA_DIR=/app/data
+# Docker keeps and rotates the log, so there is no second copy in the container.
+ENV TESLA_LOG_FILE=
 
 WORKDIR /app
 
-COPY --from=python-builder /app/dist /app/dist
-COPY --from=python-builder /app/tesla_smart_charger /app/tesla_smart_charger
-COPY --from=python-builder /app/certs $TESLA_CERTS_DIR
-# Include the pre-built dashboard
+COPY --from=backend-builder /tesla-smart-charger /usr/local/bin/tesla-smart-charger
 COPY --from=dashboard-builder /dashboard/dist /app/dashboard/dist
 
-EXPOSE ${API_PORT}
+EXPOSE 8000
 
-RUN pip install --no-cache-dir /app/dist/*.whl \
-    && mkdir -p /app/config /app/data
+# Not /api/v1/status, because reading that one makes the app ask Tesla for telemetry.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+    CMD wget -q -O /dev/null http://127.0.0.1:8000/api/v1/config || exit 1
 
 CMD ["tesla-smart-charger", "--monitor", "--verbose"]

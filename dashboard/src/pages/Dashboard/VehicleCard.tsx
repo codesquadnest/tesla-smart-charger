@@ -70,6 +70,17 @@ export function VehicleCard({
   const busy = v.refreshing || refresh.isPending
   const actionError = (refresh.error ?? wake.error ?? startCharge.error ?? stopCharge.error) as Error | null
 
+  const clearErrors = () => {
+    for (const action of [refresh, wake, startCharge, stopCharge]) {
+      if (action.isError) action.reset()
+    }
+  }
+
+  const run = (action: () => void) => {
+    clearErrors()
+    action()
+  }
+
   // Only offer Wake once we've actually confirmed the car is offline. While
   // `pending` we haven't checked yet, and without a teslaVehicleId the wake
   // call would 400.
@@ -146,7 +157,7 @@ export function VehicleCard({
       )}
 
       {actionError && (
-        <Alert type="error" className="mt-3">
+        <Alert type="error" className="mt-3" onDismiss={clearErrors}>
           {actionError.message}
         </Alert>
       )}
@@ -162,7 +173,7 @@ export function VehicleCard({
                 variant="secondary"
                 size="sm"
                 loading={wake.isPending}
-                onClick={() => wake.mutate(v.id)}
+                onClick={() => run(() => wake.mutate(v.id))}
               >
                 <Power size={14} />
                 Wake
@@ -173,7 +184,7 @@ export function VehicleCard({
                 variant="primary"
                 size="sm"
                 loading={startCharge.isPending}
-                onClick={() => startCharge.mutate()}
+                onClick={() => run(() => startCharge.mutate())}
               >
                 <BatteryCharging size={14} />
                 Start
@@ -184,7 +195,7 @@ export function VehicleCard({
                 variant="danger"
                 size="sm"
                 loading={stopCharge.isPending}
-                onClick={() => stopCharge.mutate()}
+                onClick={() => run(() => stopCharge.mutate())}
               >
                 <Power size={14} />
                 Stop
@@ -205,7 +216,7 @@ export function VehicleCard({
               size="sm"
               disabled={busy}
               title="Refresh vehicle data"
-              onClick={() => refresh.mutate(v.id)}
+              onClick={() => run(() => refresh.mutate(v.id))}
             >
               <RefreshCw size={14} className={cn(busy && 'animate-spin')} />
             </Button>
@@ -251,7 +262,9 @@ function ChargeLimitForm({
         hint={`Between ${CHARGE_LIMIT_MIN} and ${CHARGE_LIMIT_MAX}`}
       />
       {setLimit.error && (
-        <Alert type="error">{(setLimit.error as Error).message}</Alert>
+        <Alert type="error" onDismiss={() => setLimit.reset()}>
+          {(setLimit.error as Error).message}
+        </Alert>
       )}
       <div className="flex gap-2">
         <Button

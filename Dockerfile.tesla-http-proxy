@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.24 AS builder
+FROM golang:1.26.12 AS builder
 
 # Pinned upstream release. Declared inside the stage — a pre-FROM ARG is out of
 # scope after FROM and would expand empty here.  The tag is what humans read;
@@ -26,10 +26,9 @@ FROM gcr.io/distroless/static-debian12 AS runner
 # Set the working directory inside the container
 WORKDIR /app
 
-# Copy the self-signed certificate into the container
-COPY certs /app/certs
+# The keys are in the certs volume and must not become part of the image.
 
-# Copy the built binary and certificates (if present) from the builder stage
+# Copy the built binary from the builder stage
 COPY --from=builder /app/tesla-http-proxy /app/tesla-http-proxy
 
 # Expose the port for the application
