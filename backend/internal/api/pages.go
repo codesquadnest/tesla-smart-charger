@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -50,8 +51,51 @@ func (a *API) serveFile(w http.ResponseWriter, r *http.Request, name string) boo
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
+	header := w.Header()
+	header.Set("Cache-Control", "no-cache")
+	if strings.HasPrefix(name, "assets/") {
+		// The build puts a hash of the content in these names.
+		header.Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	if packed, size := openPacked(root, name); packed != nil {
+		defer func() { _ = packed.Close() }()
+		header.Set("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			header.Set("Content-Encoding", "gzip")
+			header.Set("Content-Length", strconv.FormatInt(size, 10))
+			file = packed
+		}
+	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 	return true
+}
+
+// openPacked finds the compressed copy that the image build puts next to a file.
+func openPacked(root *os.Root, name string) (*os.File, int64) {
+	packed, err := root.Open(name + ".gz")
+	if err != nil {
+		return nil, 0
+	}
+	info, err := packed.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = packed.Close()
+		return nil, 0
+	}
+	return packed, info.Size()
+}
+
+// acceptsGzip leaves out requests for a part of a file.
+func acceptsGzip(r *http.Request) bool {
+	if r.Header.Get("Range") != "" {
+		return false
+	}
+	for _, encoding := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, weight, _ := strings.Cut(encoding, ";")
+		if strings.TrimSpace(name) == "gzip" && strings.Trim(strings.TrimSpace(weight), "0.") != "q=" {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *API) asset(w http.ResponseWriter, r *http.Request) error {

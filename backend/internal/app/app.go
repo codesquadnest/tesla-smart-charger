@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,9 +31,11 @@ import (
 )
 
 const (
-	logFile = "tesla-smart-charger.log"
+	defaultLogFile = "tesla-smart-charger.log"
 	// stopTimeout is below the 10 s after which Docker kills the container.
 	stopTimeout = 8 * time.Second
+	// maxLogFile is the size at which the log file starts again; one older file is kept.
+	maxLogFile = 10 << 20
 )
 
 // Env is what the app takes from the outside, so that tests can replace it.
@@ -45,13 +48,15 @@ type Env struct {
 	Devices http.RoundTripper
 	// Ready, when set, gets the address of the server once it listens.
 	Ready func(address string)
+	// StopTimeout is how long stopping may take.
+	StopTimeout time.Duration
 }
 
 // OSEnv is the real environment.
 func OSEnv() Env {
 	return Env{
 		Lookup: os.LookupEnv, Stdout: os.Stdout, Stderr: os.Stderr,
-		Fleet: http.DefaultTransport, Devices: http.DefaultTransport,
+		Fleet: tesla.NewTransport(), Devices: energy.NewTransport(), StopTimeout: stopTimeout,
 	}
 }
 
@@ -67,6 +72,26 @@ type options struct {
 	monitor  bool
 	verbose  bool
 	vehicles bool
+}
+
+var (
+	joinedPort  = regexp.MustCompile(`^-p(\d+)$`)
+	joinedFlags = regexp.MustCompile(`^-([mv])([mv])$`)
+)
+
+// splitJoined accepts -p8000 and -mv, which the flag package does not know.
+func splitJoined(args []string) []string {
+	var split []string
+	for _, arg := range args {
+		if port := joinedPort.FindStringSubmatch(arg); port != nil {
+			split = append(split, "-p", port[1])
+		} else if flags := joinedFlags.FindStringSubmatch(arg); flags != nil {
+			split = append(split, "-"+flags[1], "-"+flags[2])
+		} else {
+			split = append(split, arg)
+		}
+	}
+	return split
 }
 
 func parseArgs(args []string, stderr io.Writer) (options, error) {
@@ -89,6 +114,7 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	for _, name := range []string{"v", "verbose"} {
 		flags.BoolVar(&opts.verbose, name, false, "log the Tesla answers when TSM_VERBOSE is set")
 	}
+	args = splitJoined(args)
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
 			return opts, err
@@ -117,9 +143,11 @@ func Main(ctx context.Context, args []string, env Env) int {
 	}
 	_, debug := env.Lookup("TSM_VERBOSE")
 	outputs := []io.Writer{env.Stderr}
-	if file, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-		defer func() { _ = file.Close() }()
-		outputs = append(outputs, file)
+	if name := env.get("TESLA_LOG_FILE", defaultLogFile); name != "" {
+		if file, err := logging.OpenFile(name, maxLogFile); err == nil {
+			defer func() { _ = file.Close() }()
+			outputs = append(outputs, file)
+		}
 	}
 	log := logging.New(debug, outputs...)
 	if err := run(ctx, opts, env, log); err != nil {
@@ -142,6 +170,7 @@ func run(ctx context.Context, opts options, env Env, log *logging.Logger) error 
 	client := tesla.NewClient(filepath.Join(certs, "tls-cert.pem"), filepath.Join(certs, "tls-key.pem"),
 		proxyURL, log, opts.verbose)
 	client.Fleet = env.Fleet
+	client.Context, client.Sleep = ctx, pause(ctx)
 	if opts.vehicles {
 		return printVehicles(store.Vehicles(), client, env.Stdout, log)
 	}
@@ -153,7 +182,7 @@ func run(ctx context.Context, opts options, env Env, log *logging.Logger) error 
 	if err != nil {
 		return err
 	}
-	return serve(ctx, listener, build(ctx, store, client, database, env, log), opts.monitor, log, env.Ready)
+	return serve(ctx, listener, build(ctx, store, client, database, env, log), opts.monitor, log, env)
 }
 
 func printVehicles(vehicles []settings.Vehicle, client *tesla.Client, out io.Writer, log *logging.Logger) error {
@@ -177,13 +206,26 @@ func printVehicles(vehicles []settings.Vehicle, client *tesla.Client, out io.Wri
 	return nil
 }
 
+// pause returns a sleep that ends early, with false, when ctx is done.
+func pause(ctx context.Context) func(time.Duration) bool {
+	return func(wait time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+			return true
+		}
+	}
+}
+
 type parts struct {
-	handler  http.Handler
-	store    *settings.Store
-	tokens   *monitor.Tokens
-	main     *monitor.Main
-	sources  *energy.Sources
-	sessions *sync.WaitGroup
+	handler   http.Handler
+	store     *settings.Store
+	telemetry *telemetry.Cache
+	tokens    *monitor.Tokens
+	main      *monitor.Main
+	sources   *energy.Sources
+	sessions  *sync.WaitGroup
 }
 
 func build(
@@ -204,23 +246,25 @@ func build(
 		Now:         time.Now,
 		Start:       sessions.Go,
 		Log:         log,
-		Sleep: func(wait time.Duration) bool {
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(wait):
-				return true
-			}
-		},
+		Sleep:       pause(ctx),
+		Remember:    func(wishes map[string]overload.Wish) error { return database.SaveState(wishes) },
 	}
+	wishes := map[string]overload.Wish{}
+	if err := database.LoadState(&wishes); err != nil {
+		log.Errorf("Could not read the amps to return to: %v", err)
+	}
+	handler.Recall(wishes)
 	main := &monitor.Main{
-		Settings: store.System, Read: reader.Consumption, Trigger: handler.Trigger, Now: time.Now, Log: log,
+		Settings: store.System, Read: reader.Consumption, Trigger: handler.Trigger, Busy: handler.Active,
+		Restore: handler.Restore, Now: time.Now, Log: log,
 	}
+	tokens := monitor.NewTokens(store, func(vehicle settings.Vehicle, region string) (string, string, error) {
+		return client.Car(vehicle).RefreshToken(region)
+	}, log)
+	client.Unauthorised = tokens.Unauthorised
 	return parts{
-		store: store, main: main, sources: sources, sessions: sessions,
-		tokens: &monitor.Tokens{Settings: store, Log: log, Refresh: func(vehicle settings.Vehicle, region string) (string, string, error) {
-			return client.Car(vehicle).RefreshToken(region)
-		}},
+		store: store, telemetry: cache, main: main, sources: sources, sessions: sessions,
+		tokens: tokens,
 		handler: api.New(api.Deps{
 			Settings: store, Checker: energy.NewChecker(reader, log), Meter: reader, Sources: sources, Monitor: main,
 			Telemetry: cache, Overload: handler, Tesla: client, History: database,
@@ -230,7 +274,7 @@ func build(
 }
 
 func serve(
-	ctx context.Context, listener net.Listener, p parts, withMonitor bool, log *logging.Logger, ready func(string),
+	ctx context.Context, listener net.Listener, p parts, withMonitor bool, log *logging.Logger, env Env,
 ) error {
 	jobs := &sync.WaitGroup{}
 	jobs.Go(func() { p.tokens.Run(ctx) })
@@ -240,13 +284,13 @@ func serve(
 	}
 	server := &http.Server{
 		Handler: p.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		IdleTimeout: 2 * time.Minute,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 	log.Infof("Tesla Smart Charger listening on %s.", listener.Addr())
-	if ready != nil {
-		ready(listener.Addr().String())
+	if env.Ready != nil {
+		env.Ready(listener.Addr().String())
 	}
 	select {
 	case err := <-failed:
@@ -254,7 +298,7 @@ func serve(
 	case <-ctx.Done():
 	}
 	log.Infof("Tesla Smart Charger shutting down.")
-	stop, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	stop, cancel := context.WithTimeout(context.Background(), env.StopTimeout)
 	defer cancel()
 	if err := server.Shutdown(stop); err != nil {
 		log.Warnf("Some requests were cut off: %v", err)

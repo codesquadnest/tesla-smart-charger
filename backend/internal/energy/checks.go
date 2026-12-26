@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/logging"
@@ -87,6 +89,33 @@ func (c *Checker) mainHost(host string) error {
 		}
 	}
 	return nil
+}
+
+// NewTransport checks the address behind a host name at each connection, because the name may
+// lead to another one than when it was saved.
+func NewTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	open := net.Dialer{Timeout: 5 * time.Second}
+	checked := open
+	checked.Control = func(_, address string, _ syscall.RawConn) error {
+		target, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		_, err = DeviceIP(target.Addr().WithZone("").String())
+		return err
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			return open.DialContext(ctx, network, address)
+		}
+		return checked.DialContext(ctx, network, address)
+	}
+	return transport
 }
 
 func normaliseHost(host string) string {

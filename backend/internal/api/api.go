@@ -3,7 +3,9 @@ package api
 
 import (
 	"net/http"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/energy"
@@ -45,13 +47,19 @@ type API struct {
 	// tokenChange makes each check of who may change the token and its save one step.
 	tokenChange  sync.Mutex
 	pendingToken string
+
+	hashing    chan struct{}
+	waiting    atomic.Int32
+	digestKey  []byte
+	knownLogin atomic.Pointer[[]byte]
 }
 
 // New wires the routes. The allowed origins are read once, at start.
 func New(deps Deps) *API {
 	a := &API{
 		Deps: deps, BcryptCost: 12, cors: newCORS(deps.Settings.System().CORSOrigins),
-		oauth: oauthStore{sessions: map[string]oauthSession{}, results: map[string]oauthResult{}},
+		oauth:   oauthStore{sessions: map[string]oauthSession{}, results: map[string]oauthResult{}},
+		hashing: make(chan struct{}, max(1, runtime.NumCPU()/2)), digestKey: []byte(randomText(32)),
 	}
 	a.routes = a.table()
 	return a
@@ -80,7 +88,7 @@ func (a *API) table() []route {
 		{get, vehicle, open, a.getVehicle},
 		{patch, vehicle, credentialsIfSet, a.patchVehicle},
 		{remove, vehicle, credentialsIfSet, a.deleteVehicle},
-		{get, vehicle + "/tesla-vehicles", open, a.listTeslaVehicles},
+		{get, vehicle + "/tesla-vehicles", credentialsIfSet, a.listTeslaVehicles},
 
 		{post, vehicle + "/wake", credentials, a.wake},
 		{post, vehicle + "/charge-limit", credentials, a.setChargeLimit},

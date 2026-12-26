@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,8 @@ type fixture struct {
 	log      *testkit.Log
 	triggers int
 	started  bool
+	busy     bool
+	free     []float64
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -34,11 +37,12 @@ func newFixture(t *testing.T) *fixture {
 	f.Main = &Main{
 		Settings: f.store.System, Read: meter.NewReader(f.devices).Consumption, Now: time.Now, Log: f.log.Logger(),
 		Trigger: func() (bool, string) { f.triggers++; return f.started, "message" },
+		Busy:    func() bool { return f.busy }, Restore: func(free float64) { f.free = append(f.free, free) },
 	}
 	return f
 }
 
-func TestAnOverloadIsTriggeredOnce(t *testing.T) {
+func TestASessionIsTriggeredOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.devices.Always(200, testkit.Emeters(9200, 0))
@@ -46,16 +50,60 @@ func TestAnOverloadIsTriggeredOnce(t *testing.T) {
 	if f.triggers != 1 || *f.State().Amps != 40 {
 		t.Error(f.triggers, f.State())
 	}
+	f.busy = true
 	f.Poll()
+	f.Poll()
+	if f.triggers != 1 {
+		t.Errorf("triggered %d times during a session", f.triggers)
+	}
+	f.busy = false
 	f.Poll()
 	if f.triggers != 2 {
-		t.Errorf("triggered %d times in 3 polls", f.triggers)
+		t.Error("an overload that outlasts a session needs another one")
 	}
-	f.started, f.overload = false, false
+}
+
+func TestCarsThatCannotBeLoweredAreAskedLessOften(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	now := time.Unix(1000, 0)
+	f.Now = func() time.Time { return now }
+	f.started = false
+	f.devices.Always(200, testkit.Emeters(9200, 0))
+	var at []int
+	for second := 0; second <= 300; second += 15 {
+		before := f.triggers
+		f.Poll()
+		if f.triggers > before {
+			at = append(at, second)
+		}
+		now = now.Add(pollInterval)
+	}
+	if !slices.Equal(at, []int{0, 15, 45, 105, 165, 225, 285}) || !strings.Contains(f.log.String(), "skipped: message") {
+		t.Error(at)
+	}
+	f.devices.Always(200, testkit.Emeters(2300, 0))
 	f.Poll()
+	f.devices.Always(200, testkit.Emeters(9200, 0))
+	before := f.triggers
 	f.Poll()
-	if f.triggers != 4 || !strings.Contains(f.log.String(), "skipped: message") {
-		t.Error("a trigger that started nothing must be repeated", f.triggers)
+	if f.triggers != before+1 {
+		t.Error("a new overload must not wait")
+	}
+}
+
+func TestFreeAmpsAreOfferedForRestoring(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.devices.Always(200, testkit.Emeters(2300, 0))
+	f.Poll()
+	f.busy = true
+	f.Poll()
+	f.busy = false
+	f.devices.Down()
+	f.Poll()
+	if !slices.Equal(f.free, []float64{20}) || f.triggers != 0 {
+		t.Error(f.free, f.triggers)
 	}
 }
 
@@ -245,14 +293,18 @@ func TestTokenRefresh(t *testing.T) {
 		asked, fail = nil, err
 	}
 	during := func() {}
-	tokens := &Tokens{Settings: store, Log: (&testkit.Log{}).Logger(), Refresh: func(v settings.Vehicle, region string) (string, string, error) {
+	refresh := func(v settings.Vehicle, region string) (string, string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, v.ID+" "+region)
 		during()
+		if v.ID == "off" {
+			return "", "", errors.New("signed out")
+		}
 		return "a2", "r2", fail
-	}}
-	if !tokens.RefreshAll() || len(asked) != 1 || asked[0] != "a na" {
+	}
+	tokens := NewTokens(store, refresh, (&testkit.Log{}).Logger())
+	if !tokens.RefreshAll() || !slices.Equal(asked, []string{"a na", "off na"}) {
 		t.Error(asked)
 	}
 	if car, _ := store.Vehicle("a"); car.TeslaAccessToken != "a2" || car.TeslaRefreshToken != "r2" {
@@ -271,7 +323,11 @@ func TestTokenRefresh(t *testing.T) {
 	}
 	during = func() {}
 	synctest.Test(t, func(t *testing.T) {
+		if err := removeCar(store, "off"); err != nil {
+			t.Fatal(err)
+		}
 		reset(errors.New("down"))
+		tokens := NewTokens(store, refresh, (&testkit.Log{}).Logger())
 		ctx, cancel := context.WithCancel(t.Context())
 		go tokens.Run(ctx)
 		time.Sleep(time.Second)
@@ -283,9 +339,22 @@ func TestTokenRefresh(t *testing.T) {
 		expect(1)
 		time.Sleep(2 * time.Minute)
 		expect(2)
+		tokens.Unauthorised()
+		time.Sleep(time.Second)
+		expect(2)
+		time.Sleep(refreshRetry)
+		tokens.Unauthorised()
+		tokens.Unauthorised()
+		time.Sleep(time.Second)
+		expect(3)
 		cancel()
 		synctest.Wait()
 	})
+}
+
+func removeCar(store *settings.Store, id string) error {
+	_, err := store.RemoveVehicle(id)
+	return err
 }
 
 func TestRefreshedTokensThatCannotBeSaved(t *testing.T) {

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"golang.org/x/crypto/bcrypt"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/settings"
@@ -41,8 +44,18 @@ func (f *fixture) opens(token string) bool {
 func TestPasswordHashesFromPythonStillWork(t *testing.T) {
 	t.Parallel()
 	const hash = "$2b$12$kpoUr2KRnVHZejtCVrOHsOS3v69gjnUzl63lgqJgHexTD7EW.Izd2"
-	if !checkPassword("correct-horse", hash) || checkPassword("correct-hors", hash) || checkPassword("x", "") {
-		t.Error("wrong result")
+	f := newFixture(t)
+	r := httptest.NewRequest("GET", "/", nil)
+	for _, c := range []struct {
+		password, hash string
+		want           bool
+	}{
+		{"correct-horse", hash, true}, {"correct-horse", hash, true}, {"correct-hors", hash, false}, {"x", "", false},
+		{"correct-horse", "$2b$12$other", false},
+	} {
+		if ok, err := f.checkPassword(r, c.password, c.hash); ok != c.want || err != nil {
+			t.Error(c, ok, err)
+		}
 	}
 }
 
@@ -52,7 +65,7 @@ func TestAuthSetup(t *testing.T) {
 	f.post("/api/v1/auth/setup", object{"enabled": true, "username": "admin"}).want(400)
 	f.enableBasic(nil).want(200)
 	auth := f.Settings.System().Auth
-	if !auth.Enabled || auth.Username != owner || !checkPassword(password, auth.PasswordHash) {
+	if !auth.Enabled || auth.Username != owner || bcrypt.CompareHashAndPassword([]byte(auth.PasswordHash), []byte(password)) != nil {
 		t.Error(auth)
 	}
 	f.as(owner, password).post("/api/v1/auth/setup", object{"enabled": false}).want(200)
@@ -110,7 +123,7 @@ func TestAuthVerify(t *testing.T) {
 	verify(owner, strings.Repeat("p", 80)).want(401)
 	f.post("/api/v1/auth/verify", object{}).want(422)
 
-	hash, err := f.hashPassword("pässword1")
+	hash, err := f.hashPassword(httptest.NewRequest("GET", "/", nil), "pässword1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,4 +571,103 @@ func TestTheCallbackPageIsValidScript(t *testing.T) {
 	if given, err := basicLogin(r); given != nil || err != nil {
 		t.Error(given, err)
 	}
+}
+
+// A flood of logins must neither take the whole processor nor lock the owner out.
+func TestAFloodOfLoginsIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t).protected()
+	f.get("/api/v1/vehicles").want(200)
+	id := f.addCar(nil)
+	f.proxy.Always(200, accepted)
+	for range cap(f.hashing) {
+		f.hashing <- struct{}{}
+	}
+	guess := object{"username": owner, "password": "guess"}
+	var waiting sync.WaitGroup
+	ctx, cancel := context.WithCancel(t.Context())
+	for range maxWaiting {
+		waiting.Go(func() {
+			r := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/auth/verify", strings.NewReader(`{"username":"owner","password":"guess"}`))
+			r.Header.Set("Content-Type", "application/json")
+			f.as("", "").send(r)
+		})
+	}
+	for f.waiting.Load() < maxWaiting {
+		time.Sleep(time.Millisecond)
+	}
+	f.as("", "").post("/api/v1/auth/verify", guess).want(503)
+	f.as(owner, "guess").post("/api/v1/vehicles/"+id+"/doors/lock", nil).want(503)
+	f.post("/api/v1/vehicles/"+id+"/doors/lock", nil).want(200)
+	cancel()
+	waiting.Wait()
+	for range cap(f.hashing) {
+		<-f.hashing
+	}
+	f.as("", "").post("/api/v1/auth/verify", guess).want(401)
+}
+
+func TestALoginThatCannotBeReadIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{"{", `{"auth": {"enabled": "perhaps"}}`} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "system.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := fixtureWith(t, testkit.OpenStore(t, dir), dir)
+		if answer := f.enableBasic(nil).want(403); !strings.Contains(answer.Detail(), "cannot be read") {
+			t.Error(answer.Detail())
+		}
+		f.post("/api/v1/vehicles", vehicleBody(nil)).want(403)
+		if warnings := f.get("/api/v1/status").want(200).JSON()["configWarnings"].([]any); len(warnings) != 1 {
+			t.Error(warnings)
+		}
+	}
+}
+
+func TestLongUsernamesDoNotFillTheLog(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t).protected()
+	id := f.addCar(nil)
+	f.as(strings.Repeat("x", 5000), "guess").post("/api/v1/vehicles/"+id+"/wake", nil).want(401)
+	if len(f.log.String()) > 1000 {
+		t.Error(len(f.log.String()))
+	}
+}
+
+func TestPendingSignInsAreLimited(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	start := object{"client_id": "c", "redirect_uri": "https://e/x", "proxy_url": "http://proxy:4443"}
+	var states []string
+	for range maxSessions + 5 {
+		states = append(states, f.post("/auth/start", start).want(200).JSON()["state"].(string))
+		f.now = f.now.Add(time.Second)
+	}
+	if len(f.oauth.sessions) != maxSessions {
+		t.Error(len(f.oauth.sessions))
+	}
+	if _, known := f.oauth.sessions[states[4]]; known {
+		t.Error("the oldest should have been dropped")
+	}
+	start["client_secret"] = strings.Repeat("x", maxAuthStart)
+	f.post("/auth/start", start).want(413)
+	for _, address := range []string{"https://user@proxy:4443", "http://localhost:4443"} {
+		f.post("/auth/start", object{"client_id": "c", "redirect_uri": "x", "proxy_url": address}).want(400)
+	}
+}
+
+func TestExpiredSignInsAreDropped(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		store := oauthStore{sessions: map[string]oauthSession{}, results: map[string]oauthResult{}}
+		store.begin("a", oauthSession{expires: time.Now().Add(sessionTTL)}, time.Now)
+		store.finish("b", oauthResult{expires: time.Now().Add(resultTTL)}, time.Now)
+		time.Sleep(sessionTTL + 2*time.Minute)
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		if len(store.sessions)+len(store.results) != 0 || store.sweeping {
+			t.Error("still there")
+		}
+	})
 }

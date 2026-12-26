@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/history"
+	"github.com/codesquadnest/tesla-smart-charger/backend/internal/settings"
+	"github.com/codesquadnest/tesla-smart-charger/backend/internal/tesla"
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/testkit"
 )
 
@@ -37,7 +40,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.env = Env{
 		Lookup: func(name string) (string, bool) { value, set := f.vars[name]; return value, set },
-		Stdout: f.out, Stderr: f.log, Fleet: f.fleet, Devices: f.devices,
+		Stdout: f.out, Stderr: f.log, Fleet: f.fleet, Devices: f.devices, StopTimeout: stopTimeout,
 	}
 	return f
 }
@@ -134,7 +137,7 @@ func TestTheWholeApp(t *testing.T) {
 	if _, err := os.Stat("some/data/tesla_smart_charger.db"); err != nil {
 		t.Error(err)
 	}
-	file, err := os.ReadFile(logFile)
+	file, err := os.ReadFile(defaultLogFile)
 	if err != nil || !strings.Contains(string(file), "shutting down") || strings.Contains(string(file), "GET /") {
 		t.Error(string(file), err)
 	}
@@ -176,28 +179,101 @@ func TestShutdownWaitsForATokenRefresh(t *testing.T) {
 	}
 }
 
-func TestAnOverloadSessionIsSavedOnShutdown(t *testing.T) {
-	f := newFixture(t)
-	f.write("config/vehicles.json", car)
+var charging = map[string]any{"response": map[string]any{
+	"state": "online", "charge_state": map[string]any{"charging_state": "Charging", "charger_actual_current": 20},
+}}
+
+// proxy stands in for tesla-http-proxy.
+func (f *fixture) proxy() *testkit.Net {
+	f.t.Helper()
 	proxy := &testkit.Net{}
-	proxy.Always(200, map[string]any{"response": map[string]any{
-		"state": "online", "charge_state": map[string]any{"charging_state": "Charging", "charger_actual_current": 20},
-	}})
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		response, err := proxy.RoundTrip(r)
 		if err != nil {
-			t.Error(err)
-			return
+			panic(http.ErrAbortHandler)
 		}
+		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
-	}), ReadHeaderTimeout: time.Second}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	}))
+	f.t.Cleanup(server.Close)
+	f.vars["TESLA_PROXY_URL"] = server.URL
+	return proxy
+}
+
+// This is what the app is for: too much on the main meter has to reach the car.
+func TestAnOverloadOnTheMeterLowersTheCar(t *testing.T) {
+	f := newFixture(t)
+	f.write("config/system.json", `{"energyMonitorIp":"192.168.1.10","sleepTimeSecs":1}`)
+	f.write("config/vehicles.json", car)
+	proxy := f.proxy()
+	proxy.Always(200, charging)
+	f.devices.Always(200, testkit.Emeters(9200, 0))
+	log := f.log.Logger()
+	store, err := settings.Open("config", "", log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = server.Serve(listener) }()
-	defer func() { _ = server.Close() }()
-	f.vars["TESLA_PROXY_URL"] = "http://" + listener.Addr().String()
+	ctx, cancel := context.WithCancel(t.Context())
+	address := f.vars["TESLA_PROXY_URL"]
+	client := tesla.NewClient("", "", &address, log, false)
+	database := history.DB{Path: "history.db"}
+	parts := build(ctx, store, client, database, f.env, log)
+	vehicle := store.Vehicles()[0]
+	parts.telemetry.Refresh(vehicle)
+	eventually(t, "telemetry is cached", func() bool { return parts.telemetry.Age(vehicle.ID) != nil })
+	proxy.Sent()
+	parts.main.Poll()
+	commands := 0
+	for _, sent := range proxy.Sent() {
+		if strings.HasSuffix(sent.URL, "/command/set_charging_amps") && sent.Body == `{"charging_amps":10}` {
+			commands++
+		}
+	}
+	if commands != 1 || parts.telemetry.Age(vehicle.ID) != nil {
+		t.Error("the car was not lowered, or its old telemetry was kept", commands)
+	}
+	f.devices.Sent()
+	eventually(t, "the session reads the meter", func() bool { return len(f.devices.Sent()) > 0 })
+	cancel()
+	parts.sessions.Wait()
+	wishes := map[string]any{}
+	if err := database.LoadState(&wishes); err != nil || len(wishes) != 1 {
+		t.Error("the amps to return to were not stored", wishes, err)
+	}
+	if events, err := database.List(history.Filter{Limit: 5}); err != nil || len(events) != 1 {
+		t.Error(events, err)
+	}
+}
+
+func TestAJobThatHangsDoesNotPreventStopping(t *testing.T) {
+	f := newFixture(t)
+	f.write("config/vehicles.json", car)
+	asked := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	f.fleet.Answer(func(testkit.Sent) testkit.Reply { close(asked); <-release; return testkit.Reply{Status: 500} })
+	f.env.StopTimeout = 50 * time.Millisecond
+	_, stop := f.start()
+	<-asked
+	stop()
+	if !strings.Contains(f.log.String(), "did not stop in time") {
+		t.Error(f.log)
+	}
+}
+
+func TestJoinedFlags(t *testing.T) {
+	t.Parallel()
+	opts, err := parseArgs([]string{"-p8001", "-mv"}, io.Discard)
+	if err != nil || opts != (options{port: 8001, monitor: true, verbose: true}) {
+		t.Error(opts, err)
+	}
+}
+
+func TestAnOverloadSessionIsSavedOnShutdown(t *testing.T) {
+	f := newFixture(t)
+	f.write("config/vehicles.json", car)
+	proxy := f.proxy()
+	proxy.Always(200, charging)
 	base, stop := f.start()
 	if status, body := get(t, base+"/overload"); status != 200 {
 		t.Error(status, body)

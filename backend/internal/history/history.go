@@ -3,6 +3,8 @@ package history
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +63,11 @@ func (d DB) with(run func(*sql.DB) error) error {
 			return err
 		}
 	}
+	if _, err := db.Exec(
+		`CREATE TABLE IF NOT EXISTS session_state (id INTEGER PRIMARY KEY CHECK (id = 1), content TEXT NOT NULL)`,
+	); err != nil {
+		return err
+	}
 	return run(db)
 }
 
@@ -76,6 +83,33 @@ func (d DB) Save(start, end time.Time, vehicleID string) error {
 			start.Format(timeFormat), end.Format(timeFormat),
 			int64(end.Sub(start).Round(time.Second).Seconds()), vehicleID)
 		return err
+	})
+}
+
+// SaveState stores what an overload session must not forget if the app restarts.
+func (d DB) SaveState(state any) error {
+	content, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return d.with(func(db *sql.DB) error {
+		_, err := db.Exec(`INSERT OR REPLACE INTO session_state (id, content) VALUES (1, ?)`, string(content))
+		return err
+	})
+}
+
+// LoadState reads the stored state into target, which stays as it is if there is none.
+func (d DB) LoadState(target any) error {
+	return d.with(func(db *sql.DB) error {
+		var content string
+		err := db.QueryRow(`SELECT content FROM session_state WHERE id = 1`).Scan(&content)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(content), target)
 	})
 }
 

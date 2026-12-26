@@ -101,23 +101,52 @@ func TestTTL(t *testing.T) {
 	}
 }
 
-func TestASupersededRefreshIsDiscardedAndRepeated(t *testing.T) {
+func TestASupersededRefreshIsDiscarded(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	f.Refresh(car())
 	f.Invalidate("veh-1")
 	f.run()
-	if f.Age("veh-1") != nil || len(f.pending) != 1 {
+	if f.Age("veh-1") != nil || len(f.pending) != 0 {
 		t.Error("data from before the command was kept")
 	}
 	f.data.Charge = map[string]any{"charge_limit_soc": 90}
+	f.Get(car(), false)
 	f.run()
-	if got := f.Get(car(), false); got.ChargeLimitSoc != 90 || len(f.pending) != 0 {
+	if got := f.Get(car(), false); got.ChargeLimitSoc != 90 {
 		t.Error(got)
 	}
+}
+
+func TestARefreshAskedForMeanwhileUsesTheNewSettings(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	var fetched []string
+	f.Fetch = func(v settings.Vehicle) (tesla.Data, error) {
+		fetched = append(fetched, v.TeslaAccessToken)
+		return f.data, nil
+	}
+	old, edited := car(), car()
+	old.TeslaAccessToken, edited.TeslaAccessToken = "old", "new"
+	f.Refresh(old)
 	f.Invalidate("veh-1")
-	if f.Age("veh-1") != nil {
-		t.Error("not dropped")
+	f.Refresh(edited)
+	f.run()
+	f.run()
+	if len(fetched) != 2 || fetched[1] != "new" || len(f.pending) != 0 || f.Age("veh-1") == nil {
+		t.Error(fetched)
+	}
+}
+
+func TestSettingsAreAlwaysTheCurrentOnes(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	f.Refresh(car())
+	f.run()
+	edited := car()
+	edited.Name, edited.ChargerMaxAmps = "New", 16
+	if got := f.Get(edited, false); got.Name != "New" || got.ChargerMaxAmps != 16 || !got.Online {
+		t.Error(got)
 	}
 }
 

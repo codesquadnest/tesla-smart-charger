@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -17,9 +18,12 @@ import (
 
 const (
 	maxPassword = 72
+	maxWaiting  = 20
 
 	authDisabledDetail = "Vehicle commands are disabled because HTTP Basic Auth is not enabled. " +
 		"Enable it under Settings → Security to use them."
+	authUnreadableDetail = "The login in system.json cannot be read, so this change is refused. " +
+		"Correct the file and restart the app."
 	currentTokenDetail = "An overload token is already in use and Basic Auth is off, so this change " +
 		"needs the current overload token."
 )
@@ -57,14 +61,55 @@ func basicLogin(r *http.Request) (*login, error) {
 	return &login{username, password}, nil
 }
 
-func (a *API) hashPassword(password string) (string, error) {
+// slot limits how many passwords are hashed at once. Without that, a flood of logins takes all
+// of the processor, and overload protection stops with it.
+func (a *API) slot(r *http.Request) (release func(), err error) {
+	busy := refuse(http.StatusServiceUnavailable, "Too many logins at the moment. Try again shortly.")
+	defer a.waiting.Add(-1)
+	if a.waiting.Add(1) > maxWaiting {
+		return nil, busy
+	}
+	select {
+	case a.hashing <- struct{}{}:
+		return func() { <-a.hashing }, nil
+	case <-r.Context().Done():
+		return nil, busy
+	}
+}
+
+func (a *API) hashPassword(r *http.Request, password string) (string, error) {
+	release, err := a.slot(r)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), a.BcryptCost)
 	return string(hash), err
 }
 
-// checkPassword refuses anything over 72 bytes: bcrypt would ignore the rest.
-func checkPassword(password, hash string) bool {
-	return len(password) <= maxPassword && bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+// checkPassword refuses anything over 72 bytes: bcrypt would ignore the rest. The password that
+// worked last is recognised without bcrypt, by a digest that only exists in memory, so its owner
+// never waits behind other logins.
+func (a *API) checkPassword(r *http.Request, password, hash string) (bool, error) {
+	if len(password) > maxPassword || hash == "" {
+		return false, nil
+	}
+	mac := hmac.New(sha256.New, a.digestKey)
+	_, _ = mac.Write([]byte(hash + "\x00" + password))
+	digest := mac.Sum(nil)
+	if known := a.knownLogin.Load(); known != nil && hmac.Equal(*known, digest) {
+		return true, nil
+	}
+	release, err := a.slot(r)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+		return false, nil
+	}
+	a.knownLogin.Store(&digest)
+	return true, nil
 }
 
 func usable(auth settings.Auth) bool {
@@ -73,7 +118,7 @@ func usable(auth settings.Auth) bool {
 
 func (a *API) authConfigured() bool { return usable(a.Settings.System().Auth) }
 
-func (a *API) requireLogin(given *login) error {
+func (a *API) requireLogin(r *http.Request, given *login) error {
 	auth := a.Settings.System().Auth
 	if !usable(auth) {
 		return refuse(http.StatusForbidden, authDisabledDetail)
@@ -82,9 +127,12 @@ func (a *API) requireLogin(given *login) error {
 		return basicChallenge("Authentication required.")
 	}
 	usernameOK := subtle.ConstantTimeCompare([]byte(given.username), []byte(auth.Username)) == 1
-	passwordOK := checkPassword(given.password, auth.PasswordHash)
+	passwordOK, err := a.checkPassword(r, given.password, auth.PasswordHash)
+	if err != nil {
+		return err
+	}
 	if !usernameOK || !passwordOK {
-		a.Log.Warnf("Rejected request for user %q: invalid credentials.", given.username)
+		a.Log.Warnf("Rejected request for user %.64q: invalid credentials.", given.username)
 		return basicChallenge("Invalid credentials.")
 	}
 	return nil
@@ -102,9 +150,16 @@ func (a *API) authorise(required guard, r *http.Request) error {
 		return err
 	}
 	if required == credentialsIfSet && !a.authConfigured() {
-		return nil
+		return a.refuseUnreadableLogin()
 	}
-	return a.requireLogin(given)
+	return a.requireLogin(r, given)
+}
+
+func (a *API) refuseUnreadableLogin() error {
+	if a.Settings.AuthUnreadable() {
+		return refuse(http.StatusForbidden, authUnreadableDetail)
+	}
+	return nil
 }
 
 // checkCredentials refuses those that could never be used to sign in again.
@@ -161,9 +216,12 @@ func (a *API) requireOverloadToken(r *http.Request) error {
 // authoriseSecurityChange decides who may change the credentials or the overload token. When
 // Basic Auth is off, an enabled token is the only protection, so the caller must know it. That
 // refusal is a 403 because the dashboard forgets its credentials on any 401.
-func (a *API) authoriseSecurityChange(given *login, currentToken string) error {
+func (a *API) authoriseSecurityChange(r *http.Request, given *login, currentToken string) error {
 	if a.authConfigured() {
-		return a.requireLogin(given)
+		return a.requireLogin(r, given)
+	}
+	if err := a.refuseUnreadableLogin(); err != nil {
+		return err
 	}
 	if a.Settings.System().OverloadAuth.Enabled && !a.isOverloadToken(currentToken) {
 		return refuse(http.StatusForbidden, currentTokenDetail)

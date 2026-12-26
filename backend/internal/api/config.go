@@ -99,6 +99,11 @@ func (a *API) checkedUpdates(r *http.Request) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, name := range []string{"downStepPercentage", "upStepPercentage"} {
+		if value, sent := updates[name].(float64); sent && (value < 0 || value > 1) {
+			return nil, settings.Problemf("%s must be between 0 and 1.", name)
+		}
+	}
 	return updates, a.Checker.CheckUpdate(next, previous, updates)
 }
 

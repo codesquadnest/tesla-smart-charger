@@ -1,10 +1,12 @@
 package overload
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,12 +18,16 @@ import (
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/testkit"
 )
 
+var errDown = errors.New("offline")
+
 var errRefused = &tesla.Error{Status: 409, Detail: "refused"}
 
 // fakeCar follows the commands it gets, unless a hook says otherwise.
 type fakeCar struct {
 	amps, request any
 	asleep        bool
+	unreachable   bool
+	charging      string
 	limits        []int
 	manual        []int
 	onData        func()
@@ -36,7 +42,10 @@ func (c *fakeCar) Data() (tesla.Data, error) {
 	if c.asleep {
 		return tesla.Data{}, &tesla.Error{Status: 408}
 	}
-	charge := map[string]any{"charging_state": "Charging", "charger_actual_current": c.amps}
+	if c.unreachable {
+		return tesla.Data{}, &tesla.Error{Status: 502}
+	}
+	charge := map[string]any{"charging_state": cmp.Or(c.charging, "Charging"), "charger_actual_current": c.amps}
 	if c.request != nil {
 		charge["charge_current_request"] = c.request
 	}
@@ -74,6 +83,7 @@ type fixture struct {
 	cars     map[string]*fakeCar
 	sessions []func()
 	events   []event
+	mu       sync.Mutex
 	dropped  []string
 	sleeps   []time.Duration
 	now      time.Time
@@ -90,7 +100,7 @@ func newFixture(t *testing.T) *fixture {
 	f.Handler = &Handler{
 		Settings:   f.store,
 		Car:        func(v settings.Vehicle) Car { return f.cars[v.ID] },
-		Invalidate: func(id string) { f.dropped = append(f.dropped, id) },
+		Invalidate: func(id string) { f.mu.Lock(); defer f.mu.Unlock(); f.dropped = append(f.dropped, id) },
 		Consumption: func(meter.Main) (meter.Consumption, error) {
 			amps, err := f.home()
 			return meter.Consumption{Watts: amps * 230}, err
@@ -110,8 +120,6 @@ func newFixture(t *testing.T) *fixture {
 		Now:   func() time.Time { return f.now },
 		Start: func(run func()) { f.sessions = append(f.sessions, run) },
 		Log:   f.log.Logger(),
-
-		intended: map[string]float64{},
 	}
 	return f
 }
@@ -181,11 +189,12 @@ func TestTriggerThrottlesAtOnce(t *testing.T) {
 	f.wantLimits("low", 6)
 	f.wantLimits("off")
 	f.wantLimits("asleep")
+	slices.Sort(f.dropped)
 	if !f.Active() || len(f.sessions) != 1 || !reflect.DeepEqual(f.dropped, []string{"a", "low"}) {
 		t.Error(f.Active(), f.sessions, f.dropped)
 	}
-	if want := map[string]float64{"a|tesla-a": 20, "low|tesla-low": 7}; !reflect.DeepEqual(f.intended, want) {
-		t.Error(f.intended)
+	if want := map[string]Wish{"a|tesla-a": {20, []int{10}}, "low|tesla-low": {7, []int{6}}}; !reflect.DeepEqual(f.wishes, want) {
+		t.Error(f.wishes)
 	}
 	f.trigger(false, "already active")
 	f.wantLimits("a", 10)
@@ -232,11 +241,11 @@ func TestCeiling(t *testing.T) {
 	t.Parallel()
 	vehicle := settings.Vehicle{ID: "a", ChargerMaxAmps: 25}
 	for _, c := range []struct {
-		intended map[string]float64
-		want     float64
-	}{{map[string]float64{"a|": 20}, 20}, {map[string]float64{"a|": 32}, 25}, {nil, 25}} {
-		if got := (&Handler{intended: c.intended}).ceiling(vehicle); got != c.want {
-			t.Errorf("%v: %v", c.intended, got)
+		wishes map[string]Wish
+		want   float64
+	}{{map[string]Wish{"a|": {Amps: 20}}, 20}, {map[string]Wish{"a|": {Amps: 32}}, 25}, {nil, 25}} {
+		if got := (&Handler{wishes: c.wishes}).ceiling(vehicle); got != c.want {
+			t.Errorf("%v: %v", c.wishes, got)
 		}
 	}
 }
@@ -245,16 +254,16 @@ func TestConsumptionInAmps(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.home = func() (float64, error) { return 1, nil }
-	if got := f.amps(f.store.System()); math.Abs(got-1) > 1e-9 {
+	if got, ok := f.amps(f.store.System()); !ok || math.Abs(got-1) > 1e-9 {
 		t.Error(got)
 	}
 	cfg := f.store.System()
 	cfg.Voltage = 0
-	if got := f.amps(cfg); got != 0 {
+	if got, ok := f.amps(cfg); ok {
 		t.Error(got)
 	}
 	f.home = func() (float64, error) { return 5, errors.New("offline") }
-	if got := f.amps(f.store.System()); got != 0 {
+	if got, ok := f.amps(f.store.System()); ok {
 		t.Error(got)
 	}
 }
@@ -321,7 +330,7 @@ func cars(f *fixture, ids ...string) []chargingCar {
 	var list []chargingCar
 	for _, id := range ids {
 		amps := float64(f.cars[id].amps.(int))
-		list = append(list, chargingCar{Car: f.cars[id], vehicle: f.vehicle(id), amps: amps})
+		list = append(list, chargingCar{Car: f.cars[id], vehicle: f.vehicle(id), amps: amps, set: amps, reported: true})
 	}
 	return list
 }
@@ -360,7 +369,7 @@ func TestPriorityReduction(t *testing.T) {
 	f := newFixture(t)
 	f.addCar("first", 20, func(v *settings.Vehicle) { v.Priority = 1 })
 	f.addCar("second", 10, func(v *settings.Vehicle) { v.Priority = 2 })
-	f.addCar("third", 6, func(v *settings.Vehicle) { v.Priority = 3 })
+	f.addCar("third", 5, func(v *settings.Vehicle) { v.Priority = 3 })
 	f.reduceByPriority(cars(f, "first", "second", "third"), 6)
 	f.wantLimits("third")
 	f.wantLimits("second", 6)
@@ -422,9 +431,10 @@ func TestSessionEnds(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		}, "No vehicles actively charging"},
-		"meter lost":    {func(f *fixture) { f.home = func() (float64, error) { return 0, errors.New("x") } }, "returned 0"},
-		"at minimum":    {func(f *fixture) { f.cars["a"].amps = 6 }, "at minimum"},
-		"shutting down": {func(f *fixture) { f.Sleep = func(time.Duration) bool { return false } }, ""},
+		"meter lost": {func(f *fixture) { f.home = func() (float64, error) { return 0, errors.New("x") } }, "5 times in a row"},
+		"cars lost":  {func(f *fixture) { f.cars["a"].unreachable = true }, "5 times in a row"},
+		"at minimum": {func(f *fixture) { f.cars["a"].amps = 6 }, "at minimum"},
+
 		"too long": {func(f *fixture) {
 			f.cars["a"].onLimit = func(int) error { return nil }
 			f.home = func() (float64, error) { f.now = f.now.Add(time.Hour); f.cars["a"].amps = 20; return 40, nil }
@@ -441,14 +451,13 @@ func TestSessionEnds(t *testing.T) {
 	}
 }
 
-func TestRampUpHasAMaximumDuration(t *testing.T) {
+func TestShuttingDownStopsTheCommands(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.addCar("a", 10, nil)
-	p := progress{rampUp: true, rampStart: f.now.Add(-time.Hour)}
-	if !f.raise(cars(f, "a"), 10, f.store.System(), &p) {
-		t.Error("it goes on")
-	}
+	f.addCar("a", 20, nil)
+	f.Sleep = func(time.Duration) bool { return false }
+	f.adjust(new(string))
+	f.wantLimits("a", 10)
 }
 
 func TestAnInterruptedSessionIsStillSaved(t *testing.T) {
@@ -529,7 +538,7 @@ func TestALateCarKeepsItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.addCar("a", 12, nil)
-	f.intended = map[string]float64{"another": 20}
+	f.wishes = map[string]Wish{"another": {Amps: 20}}
 	f.home = func() (float64, error) { return 10, nil }
 	id := ""
 	f.adjust(&id)
@@ -540,15 +549,15 @@ func TestAReplacementCarStartsFromItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.addCar("a", 12, func(v *settings.Vehicle) { v.VIN = "5YJTEST0000000002" })
-	f.intended = map[string]float64{"a|tesla-a": 24}
+	f.wishes = map[string]Wish{"a|tesla-a": {Amps: 24}}
 	f.applied = map[string]int{"a|tesla-a": 6}
 	f.home = func() (float64, error) { return 10, nil }
 	f.rethrottle()
 	id := ""
 	f.adjust(&id)
 	f.wantLimits("a")
-	if f.intended["a|5YJTEST0000000002"] != 12 {
-		t.Error(f.intended)
+	if f.wishes["a|5YJTEST0000000002"].Amps != 12 {
+		t.Error(f.wishes)
 	}
 }
 
@@ -597,8 +606,8 @@ func TestThrottlingDoesNotWaitForAManualChange(t *testing.T) {
 	close(release)
 	manual.Wait()
 	f.wantLimits("a", 10, 10)
-	if kept || f.intended["a|tesla-a"] != 24 {
-		t.Error(kept, f.intended)
+	if kept || f.wishes["a|tesla-a"].Amps != 24 {
+		t.Error(kept, f.wishes)
 	}
 }
 
@@ -615,7 +624,7 @@ func TestAManualChangeOutlastingASessionIsLowered(t *testing.T) {
 	if kept, _ := f.SetManualAmps(f.vehicle("a"), 24); !kept || len(car.limits) != 2 {
 		t.Error(kept, car.limits)
 	}
-	car.amps = 20
+	car.amps, car.request = 20, 20
 	car.onManual = func(int) {
 		f.trigger(true, "")
 		car.onLimit = func(int) error { return errRefused }
@@ -642,8 +651,8 @@ func TestALowerManualValueIsNotRaisedUnnoticed(t *testing.T) {
 			manual()
 		}
 		f.wantLimits("a", want)
-		if kept != (want == 8) || f.intended["a|tesla-a"] != 8 || f.applied["a|tesla-a"] != 8 {
-			t.Error(finishes, kept, f.intended, f.applied)
+		if kept != (want == 8) || f.wishes["a|tesla-a"].Amps != 8 || f.applied["a|tesla-a"] != 8 {
+			t.Error(finishes, kept, f.wishes, f.applied)
 		}
 	}
 }

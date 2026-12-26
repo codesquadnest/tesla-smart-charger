@@ -1,6 +1,10 @@
 package energy
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +186,24 @@ func TestTheRealResolver(t *testing.T) {
 	}
 	if err := c.mainHost("127.0.0.1"); err == nil {
 		t.Error("loopback was accepted")
+	}
+}
+
+func TestAHostNameIsCheckedAtEachConnection(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	client := http.Client{Transport: NewTransport()}
+	response, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	if response, err := client.Get("http://localhost:" + port); err == nil || !strings.Contains(err.Error(), "is not allowed") {
+		if err == nil {
+			_ = response.Body.Close()
+		}
+		t.Error(err)
 	}
 }

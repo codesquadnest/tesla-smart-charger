@@ -68,7 +68,7 @@ func fixtureWith(t *testing.T, store *settings.Store, dir string) *fixture {
 	}
 	log := f.log.Logger()
 	clock := func() time.Time { return f.now }
-	client := &tesla.Client{Fleet: f.fleet, Proxy: f.proxy, Sleep: func(time.Duration) {}, Log: log}
+	client := &tesla.Client{Fleet: f.fleet, Proxy: f.proxy, Sleep: func(time.Duration) bool { return true }, Log: log}
 	reader := meter.NewReader(f.devices)
 	checker := energy.NewChecker(reader, log)
 	checker.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -95,7 +95,8 @@ func fixtureWith(t *testing.T, store *settings.Store, dir string) *fixture {
 	f.API = New(Deps{
 		Settings: store, Checker: checker, Meter: reader, Sources: sources, Telemetry: cache, Overload: handler,
 		Monitor: &monitor.Main{
-			Settings: store.System, Read: reader.Consumption, Trigger: handler.Trigger, Now: clock, Log: log,
+			Settings: store.System, Read: reader.Consumption, Trigger: handler.Trigger, Busy: handler.Active,
+			Restore: handler.Restore, Now: clock, Log: log,
 		},
 		Tesla: client, History: database, Dashboard: filepath.Join(t.TempDir(), "dist"),
 		Log: log, AccessLog: f.access.Logger(), Now: clock,

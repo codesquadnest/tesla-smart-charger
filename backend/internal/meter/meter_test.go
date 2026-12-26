@@ -3,8 +3,11 @@ package meter
 import (
 	"errors"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/settings"
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/testkit"
@@ -189,4 +192,23 @@ func TestProbeOfADeviceWithoutChannels(t *testing.T) {
 	if got, err := Gen1Readings(nil); err == nil {
 		t.Error(got)
 	}
+}
+
+// hanging is a meter that accepts the connection and never answers.
+type hanging struct{}
+
+func (hanging) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestAMeterThatNeverAnswersIsGivenUp(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := NewReader(hanging{}).Consumption(Main{Type: settings.MeterShellyEM, Host: "10.0.0.1", Channels: []int{0}})
+		if Code(err) != "unreachable" || time.Since(start) != mainTimeout {
+			t.Error(err, time.Since(start))
+		}
+	})
 }

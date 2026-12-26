@@ -4,10 +4,11 @@ package overload
 
 import (
 	"math"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/codesquadnest/tesla-smart-charger/backend/internal/jsonx"
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/logging"
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/meter"
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/settings"
@@ -41,14 +42,22 @@ type Handler struct {
 	Now         func() time.Time
 	Start       func(func())
 	Log         *logging.Logger
+	// Remember, when set, stores the amps to return to.
+	Remember func(map[string]Wish) error
 
 	mu         sync.Mutex
 	active     bool
 	triggering bool
 	manual     map[string]bool
-	// By settings.Vehicle.Target: the amps to return to, and those the session applied.
-	intended map[string]float64
-	applied  map[string]int
+	// By settings.Vehicle.Target: the amps the session applied, those a person asked for
+	// through this app since it began, and the amps to return to.
+	applied map[string]int
+	asked   map[string]float64
+	wishes  map[string]Wish
+
+	restoreAt   time.Time
+	restoreWait time.Duration
+	storing     sync.Mutex
 }
 
 func (h *Handler) Active() bool {
@@ -70,7 +79,7 @@ func (h *Handler) beginTrigger() bool {
 		return false
 	}
 	h.triggering = true
-	h.intended = map[string]float64{}
+	h.asked = map[string]float64{}
 	h.applied = map[string]int{}
 	return true
 }
@@ -88,14 +97,14 @@ func (h *Handler) endTrigger(started bool) {
 // A manual change that finishes earlier is overridden by that command; one that finishes
 // later finds the applied amps here and lowers them again itself. The result is less than
 // applied when a manual change that just finished asked for less.
-func (h *Handler) takeControl(target string, intended float64, applied int) int {
+func (h *Handler) takeControl(vehicle settings.Vehicle, data tesla.Data, applied int) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.active = true
-	if asked, changed := h.intended[target]; changed {
+	h.observe(vehicle, data)
+	target := vehicle.Target()
+	if asked, changed := h.asked[target]; changed {
 		applied = min(applied, int(asked))
-	} else {
-		h.intended[target] = intended
 	}
 	h.applied[target] = applied
 	return applied
@@ -122,10 +131,17 @@ func (h *Handler) beginManual(vehicle settings.Vehicle) error {
 func (h *Handler) finishManual(target string, amps int) (applied int, throttled bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.active || h.triggering {
-		h.intended[target] = float64(amps)
-	}
 	applied, throttled = h.applied[target]
+	wish := Wish{Amps: float64(amps), Sent: h.wishes[target].Sent}
+	switch {
+	case h.active || h.triggering:
+		h.asked[target] = float64(amps)
+		h.setWish(target, wish)
+	case throttled && amps > applied:
+		h.setWish(target, wish)
+	default:
+		delete(h.wishes, target)
+	}
 	if throttled && amps < applied {
 		h.applied[target] = amps
 	}
@@ -149,6 +165,7 @@ func (h *Handler) SetManualAmps(vehicle settings.Vehicle, amps int) (bool, error
 		return false, err
 	}
 	applied, throttled := h.finishManual(vehicle.Target(), amps)
+	h.remember()
 	if !throttled || amps == applied {
 		return true, nil
 	}
@@ -160,19 +177,9 @@ func (h *Handler) SetManualAmps(vehicle settings.Vehicle, amps int) (bool, error
 	return false, nil
 }
 
-// requestedAmps returns what the driver asked for in the vehicle app, else the configured
-// maximum. charge_amps is the measured current, so it is only a fallback.
-func requestedAmps(data tesla.Data, vehicle settings.Vehicle) float64 {
-	for _, key := range []string{"charge_current_request", "charge_amps"} {
-		if amps, ok := jsonx.LooseNumber(data.Charge[key]); ok {
-			return amps
-		}
-	}
-	return vehicle.ChargerMaxAmps
-}
-
 // setAmps sends a session's command and reports whether the car took it.
 func (h *Handler) setAmps(car Car, vehicle settings.Vehicle, amps int) bool {
+	h.sending(vehicle.Target(), amps)
 	if err := car.SetAmpLimit(amps); err != nil {
 		h.Log.Errorf("Failed to set charge limit for %s: %v", vehicle.ID, err)
 		return false
@@ -198,25 +205,61 @@ func (h *Handler) Trigger() (started bool, message string) {
 	return true, "overload handler session started"
 }
 
-func (h *Handler) throttleAll() bool {
-	cfg := h.Settings.System()
-	throttled := false
-	for _, vehicle := range h.Settings.Vehicles() {
-		if !vehicle.Enabled {
-			continue
+// fraction guards against a percentage entered as 50, which would raise the amps.
+func fraction(value, fallback float64) float64 {
+	if value < 0 || value > 1 {
+		return fallback
+	}
+	return value
+}
+
+func enabled(vehicles []settings.Vehicle) []settings.Vehicle {
+	return slices.DeleteFunc(vehicles, func(v settings.Vehicle) bool { return !v.Enabled })
+}
+
+// inParallel runs do for every item at once, so that a car that does not answer never delays
+// the others. A panic is passed on to the caller.
+func inParallel[T any](items []T, do func(int, T)) {
+	var all sync.WaitGroup
+	causes := make([]any, len(items))
+	for i, item := range items {
+		all.Go(func() {
+			defer func() { causes[i] = recover() }()
+			do(i, item)
+		})
+	}
+	all.Wait()
+	for _, cause := range causes {
+		if cause != nil {
+			panic(cause)
 		}
+	}
+}
+
+func (h *Handler) throttleAll() bool {
+	factor := fraction(h.Settings.System().DownStepPercentage, settings.DefaultSystem().DownStepPercentage)
+	var throttled atomic.Bool
+	inParallel(enabled(h.Settings.Vehicles()), func(_ int, vehicle settings.Vehicle) {
 		car := h.Car(vehicle)
 		data, err := car.Data()
 		if err != nil {
-			continue
+			return
 		}
 		current, charging := data.Charging()
 		if !charging {
-			continue
+			return
 		}
-		amps := max(int(vehicle.ChargerMinAmps), int(math.RoundToEven(current*cfg.DownStepPercentage)))
-		amps = h.takeControl(vehicle.Target(), requestedAmps(data, vehicle), amps)
-		throttled = h.setAmps(car, vehicle, amps) || throttled
-	}
-	return throttled
+		amps := max(int(vehicle.ChargerMinAmps), int(math.RoundToEven(current*factor)))
+		set, reported := request(data)
+		if !reported {
+			set = current
+		}
+		if float64(amps) >= set {
+			return
+		}
+		if h.setAmps(car, vehicle, h.takeControl(vehicle, data, amps)) {
+			throttled.Store(true)
+		}
+	})
+	return throttled.Load()
 }

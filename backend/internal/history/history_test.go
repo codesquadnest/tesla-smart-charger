@@ -73,3 +73,24 @@ func TestAnUnusablePath(t *testing.T) {
 		t.Error("no error")
 	}
 }
+
+func TestStateIsKept(t *testing.T) {
+	t.Parallel()
+	db := DB{Path: filepath.Join(t.TempDir(), "history.db")}
+	state := map[string]int{"kept": 1}
+	if err := db.LoadState(&state); err != nil || state["kept"] != 1 {
+		t.Error(state, err)
+	}
+	for _, value := range []int{2, 3} {
+		if err := db.SaveState(map[string]int{"a": value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state = nil
+	if err := db.LoadState(&state); err != nil || len(state) != 1 || state["a"] != 3 {
+		t.Error(state, err)
+	}
+	if db.SaveState(func() {}) == nil {
+		t.Error("no error")
+	}
+}

@@ -26,7 +26,7 @@ var protection = map[string]guard{
 	"GET /api/v1/vehicles/{id}":                    open,
 	"PATCH /api/v1/vehicles/{id}":                  credentialsIfSet,
 	"DELETE /api/v1/vehicles/{id}":                 credentialsIfSet,
-	"GET /api/v1/vehicles/{id}/tesla-vehicles":     open,
+	"GET /api/v1/vehicles/{id}/tesla-vehicles":     credentialsIfSet,
 	"POST /api/v1/vehicles/{id}/wake":              credentials,
 	"POST /api/v1/vehicles/{id}/charge-limit":      credentials,
 	"POST /api/v1/vehicles/{id}/refresh":           credentials,

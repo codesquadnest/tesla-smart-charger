@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -501,4 +502,40 @@ func TestProbeListsEveryChannel(t *testing.T) {
 		}
 	}
 	f.post("/api/v1/test-energy-monitor", object{}).want(422)
+}
+
+func TestDashboardFilesAreCachedAndCompressed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.writeFile("index.html", "page")
+	f.writeFile("assets/app-1.js", "plain")
+	f.writeFile("assets/app-1.js.gz", "packed")
+	for _, c := range []struct{ path, accept, ranged, body, encoding, cache string }{
+		{"/", "gzip", "", "page", "", "no-cache"},
+		{"/assets/app-1.js", "br, gzip;q=0.5", "", "packed", "gzip", "public, max-age=31536000, immutable"},
+		{"/assets/app-1.js", "gzip;q=0", "", "plain", "", "public, max-age=31536000, immutable"},
+		{"/assets/app-1.js", "gzip", "bytes=0-1", "pl", "", "public, max-age=31536000, immutable"},
+	} {
+		r := httptest.NewRequest("GET", c.path, nil)
+		r.Header.Set("Accept-Encoding", c.accept)
+		if c.ranged != "" {
+			r.Header.Set("Range", c.ranged)
+		}
+		got := f.send(r)
+		if got.Text != c.body || got.Header.Get("Content-Encoding") != c.encoding || got.Header.Get("Cache-Control") != c.cache {
+			t.Errorf("%+v: %q %v", c, got.Text, got.Header)
+		}
+		if c.path != "/" && !strings.HasPrefix(got.Header.Get("Content-Type"), "text/javascript") {
+			t.Error(got.Header)
+		}
+	}
+}
+
+func TestStepsAreFractions(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, name := range []string{"downStepPercentage", "upStepPercentage"} {
+		f.post("/api/v1/config", object{name: 50}).want(400)
+		f.post("/api/v1/config", object{name: 1}).want(200)
+	}
 }

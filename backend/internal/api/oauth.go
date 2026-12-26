@@ -23,6 +23,9 @@ import (
 const (
 	sessionTTL = 10 * time.Minute
 	resultTTL  = 5 * time.Minute
+	// These keep strangers from filling the memory with sign-ins.
+	maxSessions  = 20
+	maxAuthStart = 16 << 10
 )
 
 //go:embed callback.html
@@ -77,6 +80,32 @@ type oauthStore struct {
 	mu       sync.Mutex
 	sessions map[string]oauthSession
 	results  map[string]oauthResult
+	sweeping bool
+}
+
+// sweep drops expired sign-ins even if nobody starts another one, because they hold tokens.
+// The caller holds mu.
+func (s *oauthStore) sweep(now func() time.Time) {
+	if s.sweeping || len(s.sessions)+len(s.results) == 0 {
+		return
+	}
+	s.sweeping = true
+	time.AfterFunc(time.Minute, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.sweeping = false
+		s.clean(now())
+		s.sweep(now)
+	})
+}
+
+func oldest[T any](entries map[string]T, expires func(T) time.Time) (first string) {
+	for state, entry := range entries {
+		if first == "" || expires(entry).Before(expires(entries[first])) {
+			first = state
+		}
+	}
+	return first
 }
 
 func (s *oauthStore) clean(now time.Time) {
@@ -92,10 +121,14 @@ func (s *oauthStore) clean(now time.Time) {
 	}
 }
 
-func (s *oauthStore) begin(state string, session oauthSession, now time.Time) {
+func (s *oauthStore) begin(state string, session oauthSession, now func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.clean(now)
+	s.clean(now())
+	defer s.sweep(now)
+	if len(s.sessions) >= maxSessions {
+		delete(s.sessions, oldest(s.sessions, func(s oauthSession) time.Time { return s.expires }))
+	}
 	s.sessions[state] = session
 }
 
@@ -107,10 +140,11 @@ func (s *oauthStore) takeSession(state string) (oauthSession, bool) {
 	return session, known
 }
 
-func (s *oauthStore) finish(state string, result oauthResult, now time.Time) {
+func (s *oauthStore) finish(state string, result oauthResult, now func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.clean(now)
+	s.clean(now())
+	defer s.sweep(now)
 	s.results[state] = result
 }
 
@@ -125,11 +159,13 @@ func (s *oauthStore) takeResult(state string) (oauthResult, bool) {
 // checkProxyURL allows private addresses, because the proxy is usually on the same network.
 func checkProxyURL(address string) error {
 	parsed, err := url.Parse(address)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+		parsed.User != nil {
 		return refuse(http.StatusBadRequest, "proxy_url must be an http(s) URL with a host.")
 	}
-	if ip, err := netip.ParseAddr(parsed.Hostname()); err == nil &&
-		(ip.Unmap().IsLoopback() || ip.Unmap().IsLinkLocalUnicast()) {
+	ip, err := netip.ParseAddr(parsed.Hostname())
+	if strings.EqualFold(parsed.Hostname(), "localhost") ||
+		err == nil && (ip.Unmap().IsLoopback() || ip.Unmap().IsLinkLocalUnicast()) {
 		return refuse(http.StatusBadRequest, fmt.Sprintf("proxy_url host %s is not allowed.", parsed.Hostname()))
 	}
 	return nil
@@ -143,6 +179,7 @@ func regionOf(body map[string]any) string {
 }
 
 func (a *API) authStart(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthStart)
 	body, err := readBody(r, authStartBody)
 	if err != nil {
 		return err
@@ -152,12 +189,11 @@ func (a *API) authStart(w http.ResponseWriter, r *http.Request) error {
 	}
 	state, verifier := randomText(32), randomText(40)
 	challenge := sha256.Sum256([]byte(verifier))
-	now := a.Now()
 	a.oauth.begin(state, oauthSession{
 		verifier: verifier, clientID: text(body, "client_id"), clientSecret: text(body, "client_secret"),
 		redirectURI: text(body, "redirect_uri"), proxyURL: text(body, "proxy_url"), region: regionOf(body),
-		expires: now.Add(sessionTTL),
-	}, now)
+		expires: a.Now().Add(sessionTTL),
+	}, a.Now)
 	query := url.Values{
 		"client_id":             {text(body, "client_id")},
 		"redirect_uri":          {text(body, "redirect_uri")},
@@ -229,8 +265,7 @@ func (a *API) exchange(values map[string]any) (tokens, error) {
 	} else {
 		result.Vehicles = vehicles
 	}
-	now := a.Now()
-	a.oauth.finish(state, oauthResult{tokens: result, expires: now.Add(resultTTL)}, now)
+	a.oauth.finish(state, oauthResult{tokens: result, expires: a.Now().Add(resultTTL)}, a.Now)
 	return result, nil
 }
 

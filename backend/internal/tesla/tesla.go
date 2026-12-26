@@ -3,6 +3,7 @@ package tesla
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -25,8 +26,18 @@ const (
 
 	attempts   = 5
 	retryDelay = 5 * time.Second
-	maxReply   = 10 << 20
+	// retryBudget stops trying again when the attempts themselves take long.
+	retryBudget = 30 * time.Second
+	maxReply    = 10 << 20
 )
+
+// NewTransport opens a connection for each request. A kept one that died without notice, such
+// as after a router restart, would make every retry of a command fail as well.
+func NewTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	return transport
+}
 
 var fleetURLs = map[string]string{
 	"eu": "https://fleet-api.prd.eu.vn.cloud.tesla.com",
@@ -46,6 +57,9 @@ func Audience(region string) string {
 type Error struct {
 	Status int
 	Detail string
+
+	// upstream is the status that Tesla sent, 0 without a usable answer.
+	upstream int
 }
 
 func (e *Error) Error() string { return e.Detail }
@@ -65,15 +79,21 @@ type Client struct {
 	Fleet    http.RoundTripper
 	Proxy    http.RoundTripper
 	ProxyURL *string
-	Sleep    func(time.Duration)
-	Log      *logging.Logger
-	Verbose  bool
+	// Sleep returns false when the app is stopping.
+	Sleep   func(time.Duration) bool
+	Log     *logging.Logger
+	Verbose bool
+	// Context, when set, cancels the requests about cars when the app stops. Exchanging tokens
+	// goes on, because Tesla may have spent the old ones already.
+	Context context.Context
+	// Unauthorised, when set, hears of each car whose access token was refused.
+	Unauthorised func()
 }
 
 // NewClient presents the certificate files to the proxy. It does not verify the proxy's own
 // certificate: that one is self-signed, on a private network, and its name does not match.
 func NewClient(certFile, keyFile string, proxyURL *string, log *logging.Logger, verbose bool) *Client {
-	proxy := http.DefaultTransport.(*http.Transport).Clone()
+	proxy := NewTransport()
 	proxy.TLSClientConfig = &tls.Config{
 		InsecureSkipVerify: true,
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -82,12 +102,13 @@ func NewClient(certFile, keyFile string, proxyURL *string, log *logging.Logger, 
 		},
 	}
 	return &Client{
-		Fleet: http.DefaultTransport, Proxy: proxy, ProxyURL: proxyURL,
-		Sleep: time.Sleep, Log: log, Verbose: verbose,
+		Fleet: NewTransport(), Proxy: proxy, ProxyURL: proxyURL,
+		Sleep: func(wait time.Duration) bool { time.Sleep(wait); return true }, Log: log, Verbose: verbose,
 	}
 }
 
 type call struct {
+	ctx       context.Context
 	method    string
 	url       string
 	token     string
@@ -98,7 +119,10 @@ type call struct {
 }
 
 func (c *Client) do(request call) (any, int, error) {
-	r, err := http.NewRequest(request.method, request.url, bytes.NewReader(request.body))
+	if request.ctx == nil {
+		request.ctx = context.Background()
+	}
+	r, err := http.NewRequestWithContext(request.ctx, request.method, request.url, bytes.NewReader(request.body))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -108,12 +132,19 @@ func (c *Client) do(request call) (any, int, error) {
 	if request.mime != "" {
 		r.Header.Set("Content-Type", request.mime)
 	}
-	client := http.Client{Transport: request.transport, Timeout: request.timeout}
+	client := http.Client{
+		Transport: request.transport, Timeout: request.timeout,
+		// Following one could take the token to another server.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	response, err := client.Do(r)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
+		return nil, 0, fmt.Errorf("unexpected redirect (%d) for url: %s", response.StatusCode, request.url)
+	}
 	if response.StatusCode >= http.StatusBadRequest {
 		side := "Client"
 		if response.StatusCode >= http.StatusInternalServerError {
@@ -158,9 +189,11 @@ func (c *Car) proxyURL() string {
 	return c.vehicle.TeslaHTTPProxy
 }
 
+// isFleetURL compares the whole address: one that only starts like Tesla's can lead to another
+// server.
 func isFleetURL(address string) bool {
 	for _, fleet := range fleetURLs {
-		if strings.HasPrefix(address, fleet) {
+		if strings.TrimRight(address, "/") == fleet {
 			return true
 		}
 	}
@@ -169,7 +202,7 @@ func isFleetURL(address string) bool {
 
 func (c *Car) fleetURL() string {
 	if proxy := c.proxyURL(); isFleetURL(proxy) {
-		return proxy
+		return strings.TrimRight(proxy, "/")
 	}
 	return Audience(c.vehicle.Region)
 }
@@ -182,7 +215,7 @@ func (c *Car) proxyTransport() http.RoundTripper {
 }
 
 func (c *Car) send(label string, request call) (map[string]any, error) {
-	request.token = c.vehicle.TeslaAccessToken
+	request.token, request.ctx = c.vehicle.TeslaAccessToken, c.client.Context
 	data, status, err := c.client.do(request)
 	if err == nil {
 		if c.client.Verbose {
@@ -191,13 +224,16 @@ func (c *Car) send(label string, request call) (map[string]any, error) {
 		return jsonx.Object(data), nil
 	}
 	failure := &Error{
-		Status: status,
+		Status: status, upstream: status,
 		Detail: fmt.Sprintf("%s failed for vehicle %s: %v", label, c.vehicle.TeslaVehicleID, err),
 	}
 	if status == http.StatusRequestTimeout {
 		c.client.Log.Debugf("%s", failure.Detail)
 	} else {
 		c.client.Log.Errorf("%s", failure.Detail)
+	}
+	if status == http.StatusUnauthorized && c.client.Unauthorised != nil {
+		c.client.Unauthorised()
 	}
 	// A 401 to our own client means its dashboard credentials are wrong.
 	if status == 0 || status == http.StatusUnauthorized {
@@ -206,13 +242,23 @@ func (c *Car) send(label string, request call) (map[string]any, error) {
 	return nil, failure
 }
 
+// passing reports whether a failure may be gone at the next attempt. A car that is asleep or a
+// refused token stays that way.
+func passing(err error) bool {
+	var failure *Error
+	return errors.As(err, &failure) &&
+		(failure.upstream == 0 || failure.upstream == http.StatusTooManyRequests ||
+			failure.upstream >= http.StatusInternalServerError)
+}
+
 func (c *Car) retry(label string, request call) (data map[string]any, err error) {
+	start := time.Now()
 	for attempt := range attempts {
-		if attempt > 0 {
-			c.client.Sleep(retryDelay)
+		if attempt > 0 && (time.Since(start) > retryBudget || !c.client.Sleep(retryDelay)) {
+			return nil, err
 		}
-		if data, err = c.send(label, request); err == nil {
-			return data, nil
+		if data, err = c.send(label, request); err == nil || !passing(err) {
+			return data, err
 		}
 	}
 	return nil, err
@@ -221,10 +267,10 @@ func (c *Car) retry(label string, request call) (data map[string]any, err error)
 func missing(detail string) error { return &Error{Status: http.StatusBadRequest, Detail: detail} }
 
 // List returns the vehicles of the Tesla account. It asks the Fleet API directly, which needs
-// no command signing.
+// no command signing. A person waits for the answer, so it is asked only once.
 func (c *Car) List() (any, error) {
 	c.client.Log.Infof("Requesting vehicle list from Tesla API.")
-	data, err := c.retry("get_vehicles", call{
+	data, err := c.send("get_vehicles", call{
 		method: http.MethodGet, url: c.fleetURL() + "/api/1/vehicles",
 		timeout: 20 * time.Second, transport: c.client.Fleet,
 	})

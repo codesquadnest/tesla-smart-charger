@@ -17,19 +17,30 @@ const (
 	pollInterval = 15 * time.Second
 	// maxReadingAge allows for a poll delayed by throttling cars.
 	maxReadingAge = 60 * time.Second
+	// maxTriggerWait limits how long a car that starts charging in an overload goes unnoticed.
+	maxTriggerWait = time.Minute
 )
 
-// Every runs job now and then again after each interval it returns, until ctx is done.
+// Every runs job after first and then again after each interval it returns, until ctx is done.
 func Every(ctx context.Context, first time.Duration, log *logging.Logger, name string, job func() time.Duration) {
+	EveryOr(ctx, nil, first, log, name, job)
+}
+
+// EveryOr also runs the job when wake says so.
+func EveryOr(
+	ctx context.Context, wake <-chan struct{}, first time.Duration, log *logging.Logger, name string,
+	job func() time.Duration,
+) {
 	log.Infof("%s started.", name)
 	defer log.Infof("%s stopped.", name)
 	for wait := first; ; {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-time.After(wait):
-			wait = guarded(log, name, job)
 		}
+		wait = guarded(log, name, job)
 	}
 }
 
@@ -48,15 +59,22 @@ type Main struct {
 	Settings func() settings.System
 	Read     func(meter.Main) (meter.Consumption, error)
 	Trigger  func() (bool, string)
-	Now      func() time.Time
-	Log      *logging.Logger
+	// Busy reports whether a session is already dealing with the amps.
+	Busy func() bool
+	// Restore hears how many amps are free.
+	Restore func(headroom float64)
+	Now     func() time.Time
+	Log     *logging.Logger
 
-	mu       sync.Mutex
-	running  bool
-	meter    meter.Main
-	overload bool
-	state    State
-	lastOK   time.Time
+	mu      sync.Mutex
+	running bool
+	meter   meter.Main
+	state   State
+	lastOK  time.Time
+	// While no car can be lowered, the cars are asked less often: by nextTrigger, after
+	// triggerWait.
+	nextTrigger time.Time
+	triggerWait time.Duration
 }
 
 // State is the result of the last poll. Amps is nil until the meter was read.
@@ -133,13 +151,21 @@ func (m *Main) Poll() {
 	m.mu.Lock()
 	m.state = State{Last: energy.Measurement{Watts: read.Watts, At: now}, Amps: &amps, Error: read.Fault}
 	m.lastOK = now
-	trigger := amps > cfg.HomeMaxAmps && !m.overload
-	m.overload = trigger
+	over := amps > cfg.HomeMaxAmps
+	if !over {
+		m.triggerWait, m.nextTrigger = 0, time.Time{}
+	}
+	due := !now.Before(m.nextTrigger)
 	m.mu.Unlock()
 	if read.Fault != "" {
 		m.Log.Warnf("Main meter reports a channel fault — consumption may read low.")
 	}
-	if trigger {
+	if m.Busy() {
+		return
+	}
+	if !over {
+		m.Restore(cfg.HomeMaxAmps - amps)
+	} else if due {
 		m.Log.Warnf("Overload detected! %.2f A > %.2f A", amps, cfg.HomeMaxAmps)
 		m.trigger()
 	}
@@ -152,18 +178,17 @@ func (m *Main) fail(code string) {
 	m.lastOK = time.Time{}
 }
 
-// trigger clears the flag unless a session started, so that the next poll tries again.
 func (m *Main) trigger() {
-	started := false
-	defer func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.overload = started
-	}()
-	var message string
-	if started, message = m.Trigger(); !started {
-		m.Log.Infof("Overload trigger skipped: %s", message)
+	started, message := m.Trigger()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if started {
+		m.triggerWait, m.nextTrigger = 0, time.Time{}
+		return
 	}
+	m.triggerWait = min(max(2*m.triggerWait, pollInterval), maxTriggerWait)
+	m.nextTrigger = m.Now().Add(m.triggerWait)
+	m.Log.Infof("Overload trigger skipped: %s", message)
 }
 
 // RunSources polls the solar and battery meters on its own, so that a slow one never holds up

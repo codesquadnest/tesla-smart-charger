@@ -42,13 +42,15 @@ type Status struct {
 	Refreshing           bool     `json:"refreshing"`
 }
 
-func baseStatus(vehicle settings.Vehicle) Status {
-	return Status{
-		ID: vehicle.ID, Name: vehicle.Name, VIN: vehicle.VIN, TeslaVehicleID: vehicle.TeslaVehicleID,
-		TeslaHTTPProxy: vehicle.TeslaHTTPProxy, ChargerMaxAmps: vehicle.ChargerMaxAmps,
-		ChargerMinAmps: vehicle.ChargerMinAmps, Priority: vehicle.Priority, Enabled: vehicle.Enabled,
-	}
+// withSettings puts the current settings of the vehicle next to its live state.
+func (s Status) withSettings(vehicle settings.Vehicle) Status {
+	s.ID, s.Name, s.VIN, s.TeslaVehicleID = vehicle.ID, vehicle.Name, vehicle.VIN, vehicle.TeslaVehicleID
+	s.TeslaHTTPProxy, s.Priority, s.Enabled = vehicle.TeslaHTTPProxy, vehicle.Priority, vehicle.Enabled
+	s.ChargerMaxAmps, s.ChargerMinAmps = vehicle.ChargerMaxAmps, vehicle.ChargerMinAmps
+	return s
 }
+
+func baseStatus(vehicle settings.Vehicle) Status { return Status{}.withSettings(vehicle) }
 
 type entry struct {
 	at     time.Time
@@ -68,12 +70,15 @@ type Cache struct {
 	entries     map[string]entry
 	generations map[string]int
 	refreshing  map[string]bool
+	// again has the vehicles that were asked for while their refresh was in flight.
+	again map[string]settings.Vehicle
 }
 
 func NewCache(fetch func(settings.Vehicle) (tesla.Data, error), log *logging.Logger) *Cache {
 	return &Cache{
 		Fetch: fetch, Now: time.Now, Start: func(run func()) { go run() }, Log: log,
 		entries: map[string]entry{}, generations: map[string]int{}, refreshing: map[string]bool{},
+		again: map[string]settings.Vehicle{},
 	}
 }
 
@@ -89,6 +94,7 @@ func (c *Cache) Invalidate(id string) {
 func (c *Cache) Refresh(vehicle settings.Vehicle) bool {
 	c.mu.Lock()
 	if c.refreshing[vehicle.ID] {
+		c.again[vehicle.ID] = vehicle
 		c.mu.Unlock()
 		return false
 	}
@@ -134,11 +140,16 @@ func (c *Cache) refresh(vehicle settings.Vehicle, generation int) {
 	if !superseded {
 		c.entries[vehicle.ID] = entry{at: c.Now(), status: status}
 	}
+	latest, wanted := c.again[vehicle.ID]
+	delete(c.again, vehicle.ID)
 	delete(c.refreshing, vehicle.ID)
 	c.mu.Unlock()
 	if superseded {
-		c.Log.Debugf("Discarding superseded telemetry for vehicle %s; refetching.", vehicle.ID)
-		c.Refresh(vehicle)
+		c.Log.Debugf("Discarding superseded telemetry for vehicle %s.", vehicle.ID)
+	}
+	// The vehicle this refresh began with may have been edited or removed since.
+	if superseded && wanted {
+		c.Refresh(latest)
 	}
 }
 
@@ -175,7 +186,7 @@ func (c *Cache) Get(vehicle settings.Vehicle, overloadActive bool) Status {
 	if !known || c.Now().Sub(cached.at) >= ttl {
 		c.Refresh(vehicle)
 	}
-	status := cached.status
+	status := cached.status.withSettings(vehicle)
 	if !known {
 		status = baseStatus(vehicle)
 		status.Pending = true

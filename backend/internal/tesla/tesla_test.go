@@ -1,13 +1,22 @@
 package tesla
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codesquadnest/tesla-smart-charger/backend/internal/settings"
@@ -23,11 +32,12 @@ type fixture struct {
 	fleet, proxy *testkit.Net
 	log          *testkit.Log
 	slept        time.Duration
+	stopping     bool
 }
 
 func newFixture() *fixture {
 	f := &fixture{fleet: &testkit.Net{}, proxy: &testkit.Net{}, log: &testkit.Log{}}
-	f.Client = &Client{Fleet: f.fleet, Proxy: f.proxy, Log: f.log.Logger(), Sleep: func(d time.Duration) { f.slept += d }}
+	f.Client = &Client{Fleet: f.fleet, Proxy: f.proxy, Log: f.log.Logger(), Sleep: func(d time.Duration) bool { f.slept += d; return !f.stopping }}
 	return f
 }
 
@@ -60,18 +70,27 @@ func TestData(t *testing.T) {
 	}
 }
 
-func TestFailedRequestsAreRetried(t *testing.T) {
+// A sleeping car or a refused token must not hold up the cars that can be lowered.
+func TestOnlyPassingFailuresAreRetried(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	f.proxy.Always(408, "")
-	if _, err := f.Car(car()).Data(); Status(err) != 408 {
-		t.Error(err)
+	refused := 0
+	f.Unauthorised = func() { refused++ }
+	for status, want := range map[int]int{408: 1, 401: 1, 404: 1, 429: attempts, 503: attempts, 0: attempts} {
+		f.slept = 0
+		f.proxy.Always(status, "")
+		if status == 0 {
+			f.proxy.Down()
+		}
+		if _, err := f.Car(car()).Data(); err == nil || (status == 408) != (Status(err) == 408) {
+			t.Error(status, err)
+		}
+		if sent := f.proxy.Sent(); len(sent) != want || f.slept != time.Duration(want-1)*retryDelay {
+			t.Errorf("%d: %d requests in %s", status, len(sent), f.slept)
+		}
 	}
-	if sent := f.proxy.Sent(); len(sent) != 5 || f.slept != 20*time.Second {
-		t.Error(len(sent), f.slept)
-	}
-	if strings.Contains(f.log.String(), "ERROR") {
-		t.Error("a sleeping car is not an error")
+	if refused != 1 {
+		t.Errorf("the refused token was reported %d times", refused)
 	}
 	calls := 0
 	f.proxy.Answer(func(testkit.Sent) testkit.Reply {
@@ -82,6 +101,99 @@ func TestFailedRequestsAreRetried(t *testing.T) {
 	})
 	if err := f.Car(car()).SetAmpLimit(6); err != nil || calls != 3 {
 		t.Error(err, calls)
+	}
+}
+
+func TestASleepingCarIsNotAnError(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	f.proxy.Always(408, "")
+	if _, err := f.Car(car()).Data(); err == nil || strings.Contains(f.log.String(), "ERROR") {
+		t.Error(err, f.log)
+	}
+}
+
+func TestStoppingEndsTheRetries(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	f.stopping = true
+	f.proxy.Always(503, "")
+	if _, err := f.Car(car()).Data(); err == nil || len(f.proxy.Sent()) != 1 {
+		t.Error(err)
+	}
+}
+
+// hanging is a network that never answers.
+type hanging struct{}
+
+func (hanging) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestAnUnansweredRequestEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		f.Proxy = hanging{}
+		f.Sleep = func(d time.Duration) bool { time.Sleep(d); return true }
+		start := time.Now()
+		if _, err := f.Car(car()).Data(); err == nil || time.Since(start) != 45*time.Second {
+			t.Error(err, time.Since(start))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		f.Context = ctx
+		time.AfterFunc(time.Second, cancel)
+		start = time.Now()
+		if err := f.Car(car()).Command("door_lock", object{}); err == nil || time.Since(start) != time.Second {
+			t.Error("stopping the app must cancel it", err, time.Since(start))
+		}
+	})
+}
+
+func TestTheTokenIsNotTakenElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{
+		"https://fleet-api.prd.eu.vn.cloud.tesla.com@evil.example", "https://fleet-api.prd.eu.vn.cloud.tesla.com.evil.example",
+	} {
+		if isFleetURL(address) {
+			t.Error(address)
+		}
+	}
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Store(true) }))
+	defer target.Close()
+	proxy := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	defer proxy.Close()
+	client := NewClient("", "", &proxy.URL, (&testkit.Log{}).Logger(), false)
+	if err := client.Car(car()).Command("door_lock", object{}); err == nil || followed.Load() {
+		t.Error("the redirect was followed", err)
+	}
+}
+
+// A connection that died without notice must not be used by the next attempt.
+func TestEachRequestHasItsOwnConnection(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := NewClient("", "", &server.URL, (&testkit.Log{}).Logger(), false)
+	for range 3 {
+		if err := client.Car(car()).Command("door_lock", object{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opened.Load() != 3 {
+		t.Error(opened.Load())
 	}
 }
 
@@ -219,18 +331,35 @@ func TestRefreshToken(t *testing.T) {
 	}
 }
 
-// The proxy has a self-signed certificate and is asked for with the client certificate, which
-// may be missing in development.
+// The proxy has a self-signed certificate and gets the client certificate.
 func TestARealProxy(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	folder := t.TempDir()
+	certFile, keyFile := filepath.Join(folder, "cert.pem"), filepath.Join(folder, "key.pem")
+	var presented atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presented.Store(int32(len(r.TLS.PeerCertificates)))
 		_, _ = w.Write([]byte(`{"response":{"result":true}}`))
 	}))
+	server.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	server.StartTLS()
 	defer server.Close()
+	pair := server.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		certFile: {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, keyFile: {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(name, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	log := &testkit.Log{}
-	client := NewClient("none.pem", "none.key", &server.URL, log.Logger(), true)
-	if err := client.Car(car()).Command("door_lock", object{}); err != nil {
-		t.Error(err)
+	client := NewClient(certFile, keyFile, &server.URL, log.Logger(), true)
+	if err := client.Car(car()).Command("door_lock", object{}); err != nil || presented.Load() != 1 {
+		t.Error(err, presented.Load())
 	}
 	if !strings.Contains(log.String(), `result:true`) {
 		t.Error("the verbose log has no answer")

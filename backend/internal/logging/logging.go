@@ -1,4 +1,4 @@
-// Package logging writes the application log without the overload token.
+// Package logging writes the application log without the tokens that addresses may contain.
 package logging
 
 import (
@@ -14,10 +14,11 @@ var redactions = []struct {
 	replacement string
 }{
 	{regexp.MustCompile(`(?i)(/overload/?\?)[^\s"']+`), "${1}[redacted]"},
-	{regexp.MustCompile(`(?i)([?&]token=)[^&\s"']+`), "${1}[redacted]"},
+	{regexp.MustCompile(`(?i)([?&](?:token|code|state)=)[^&\s"']+`), "${1}[redacted]"},
+	{regexp.MustCompile(`(/auth/result/)[^\s"'?]+`), "${1}[redacted]"},
 }
 
-// Redact removes overload tokens sent as ?token= from text.
+// Redact removes from text the overload token and the codes of a Tesla sign-in.
 func Redact(text string) string {
 	for _, r := range redactions {
 		text = r.pattern.ReplaceAllString(text, r.replacement)

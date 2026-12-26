@@ -36,7 +36,7 @@ func (a *API) setupAuth(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	currentToken := text(body, "currentOverloadToken")
-	if err := a.authoriseSecurityChange(given, currentToken); err != nil {
+	if err := a.authoriseSecurityChange(r, given, currentToken); err != nil {
 		return err
 	}
 	auth := map[string]any{"enabled": setTo(body, "enabled"), "username": "", "passwordHash": ""}
@@ -48,7 +48,7 @@ func (a *API) setupAuth(w http.ResponseWriter, r *http.Request) error {
 		if err := checkCredentials(username, password); err != nil {
 			return err
 		}
-		hash, err := a.hashPassword(password)
+		hash, err := a.hashPassword(r, password)
 		if err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func (a *API) setupAuth(w http.ResponseWriter, r *http.Request) error {
 	}
 	a.tokenChange.Lock()
 	defer a.tokenChange.Unlock()
-	if err := a.authoriseSecurityChange(given, currentToken); err != nil {
+	if err := a.authoriseSecurityChange(r, given, currentToken); err != nil {
 		return err
 	}
 	if _, err := a.Settings.UpdateSystem(map[string]any{"auth": auth}); err != nil {
@@ -76,7 +76,11 @@ func (a *API) verifyAuth(w http.ResponseWriter, r *http.Request) error {
 	}
 	username, password := text(body, "username"), text(body, "password")
 	usernameOK := sameText(username, auth.Username)
-	if !checkPassword(password, auth.PasswordHash) || !usernameOK {
+	passwordOK, err := a.checkPassword(r, password, auth.PasswordHash)
+	if err != nil {
+		return err
+	}
+	if !passwordOK || !usernameOK {
 		return refuse(http.StatusUnauthorized, "Invalid credentials.")
 	}
 	if err := checkCredentials(username, password); err != nil {
@@ -86,6 +90,14 @@ func (a *API) verifyAuth(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, http.StatusOK, map[string]any{"valid": true})
 }
 
+// checkLoginFirst keeps wrong logins from being checked one by one under the tokenChange lock.
+func (a *API) checkLoginFirst(r *http.Request, given *login) error {
+	if !a.authConfigured() {
+		return nil
+	}
+	return a.requireLogin(r, given)
+}
+
 // generateToken returns a new token once. Nothing changes until it is activated, so a lost
 // answer does no harm.
 func (a *API) generateToken(w http.ResponseWriter, r *http.Request) error {
@@ -93,9 +105,12 @@ func (a *API) generateToken(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkLoginFirst(r, given); err != nil {
+		return err
+	}
 	a.tokenChange.Lock()
 	defer a.tokenChange.Unlock()
-	if err := a.authoriseSecurityChange(given, text(body, "currentToken")); err != nil {
+	if err := a.authoriseSecurityChange(r, given, text(body, "currentToken")); err != nil {
 		return err
 	}
 	token := randomText(32)
@@ -124,6 +139,9 @@ func (a *API) activateToken(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkLoginFirst(r, given); err != nil {
+		return err
+	}
 	a.tokenChange.Lock()
 	defer a.tokenChange.Unlock()
 	token, current := text(body, "token"), text(body, "currentToken")
@@ -131,7 +149,7 @@ func (a *API) activateToken(w http.ResponseWriter, r *http.Request) error {
 	if already {
 		current = token
 	}
-	if err := a.authoriseSecurityChange(given, current); err != nil {
+	if err := a.authoriseSecurityChange(r, given, current); err != nil {
 		return err
 	}
 	if !already {
@@ -153,12 +171,21 @@ func (a *API) disableToken(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	unwanted := func() bool {
+		only, sent := body["onlyToken"].(string)
+		return sent && !a.overloadTokenActive(only)
+	}
+	if !unwanted() {
+		if err := a.checkLoginFirst(r, given); err != nil {
+			return err
+		}
+	}
 	a.tokenChange.Lock()
 	defer a.tokenChange.Unlock()
-	if only, sent := body["onlyToken"].(string); sent && !a.overloadTokenActive(only) {
+	if unwanted() {
 		return reply(w, http.StatusOK, map[string]any{"changed": false})
 	}
-	if err := a.authoriseSecurityChange(given, text(body, "currentToken")); err != nil {
+	if err := a.authoriseSecurityChange(r, given, text(body, "currentToken")); err != nil {
 		return err
 	}
 	if err := a.saveOverloadAuth(false, ""); err != nil {
