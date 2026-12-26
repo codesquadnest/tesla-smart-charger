@@ -233,18 +233,27 @@ These settings can be changed after onboarding via the dashboard **Settings** pa
 
 | Setting | Description |
 |---------|-------------|
-| `auth.enabled` | Enable HTTP Basic Auth. Required for the manual vehicle controls — see [Vehicle controls](#vehicle-controls). Does **not** protect the rest of the API. |
+| `auth.enabled` | Enable HTTP Basic Auth. Required for the manual vehicle controls — see [Vehicle controls](#vehicle-controls). Also required to change settings and vehicles once it is on. Reading stays open. |
 | `auth.username` | Basic Auth username. ASCII only, without a colon. |
 | `auth.passwordHash` | Stored password hash (never returned by the API). |
 | `overloadAuth.enabled` | Require a token for `/overload`. Off by default. See [Overload endpoint](#overload-endpoint). |
 | `overloadAuth.tokenHash` | SHA-256 of the token (never returned by the API). Turn the token on in the dashboard rather than here. If `enabled` is `true` without a valid hash, every call is refused. |
 
-> **Warning:** Basic Auth covers only the vehicle command endpoints
-> (see the table under [Vehicle controls](#vehicle-controls)), adding, editing
-> and removing vehicles, and changing the credentials or the overload token.
-> Status and config remain open to anyone who can reach the API port, and so
-> does `/overload` unless you require a token for it. Keep the app on a trusted network — enabling Basic Auth is not a
-> substitute for that.
+> **Warning:** Once it is on, Basic Auth covers the vehicle commands (see the
+> table under [Vehicle controls](#vehicle-controls)) and every change to
+> vehicles, settings, credentials and the overload token. Anyone who can reach
+> the API port can still read the status, the settings and the history, and use
+> `/overload` unless you require a token for it. Keep the app on a trusted
+> network — enabling Basic Auth is not a substitute for that.
+>
+> With Basic Auth off, anyone on your network can change the settings. Other
+> websites cannot: the app refuses changes that a browser sends from another
+> address. If you open the dashboard over plain HTTP through a reverse proxy
+> that changes the `Host` header, let it keep that header, or add the address of
+> the dashboard to `corsOrigins` in `config/system.json` and restart the app.
+
+The app removes the access of other users of the computer to `system.json` and
+`vehicles.json` when it starts, because they hold the Tesla tokens and the login.
 
 ---
 

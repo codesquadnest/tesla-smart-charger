@@ -26,6 +26,8 @@ const (
 		"Correct the file and restart the app."
 	currentTokenDetail = "An overload token is already in use and Basic Auth is off, so this change " +
 		"needs the current overload token."
+	otherSiteDetail = "Another website sent this change, so it is refused. If that is your dashboard, " +
+		"add its address to corsOrigins in config/system.json and restart the app."
 )
 
 var tokenHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -150,14 +152,19 @@ func (a *API) authorise(required guard, r *http.Request) error {
 		return err
 	}
 	if required == credentialsIfSet && !a.authConfigured() {
-		return a.refuseUnreadableLogin()
+		return a.allowWithoutLogin(r)
 	}
 	return a.requireLogin(r, given)
 }
 
-func (a *API) refuseUnreadableLogin() error {
+// allowWithoutLogin decides about changes while there is no login. Any website that is open on
+// a computer at home could send them, so the browser must be on the dashboard itself.
+func (a *API) allowWithoutLogin(r *http.Request) error {
 	if a.Settings.AuthUnreadable() {
 		return refuse(http.StatusForbidden, authUnreadableDetail)
+	}
+	if err := a.sameSite.Check(r); err != nil {
+		return refuse(http.StatusForbidden, otherSiteDetail)
 	}
 	return nil
 }
@@ -220,7 +227,7 @@ func (a *API) authoriseSecurityChange(r *http.Request, given *login, currentToke
 	if a.authConfigured() {
 		return a.requireLogin(r, given)
 	}
-	if err := a.refuseUnreadableLogin(); err != nil {
+	if err := a.allowWithoutLogin(r); err != nil {
 		return err
 	}
 	if a.Settings.System().OverloadAuth.Enabled && !a.isOverloadToken(currentToken) {

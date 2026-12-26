@@ -333,18 +333,38 @@ func TestAnInterruptedSaveKeepsTheOldFile(t *testing.T) {
 	}
 }
 
+func TestExistingFilesBecomePrivate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := []string{filepath.Join(dir, "system.json"), filepath.Join(dir, "vehicles.json")}
+	for i, content := range []string{"{}", "[]"} {
+		if err := os.WriteFile(files[i], []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(files[i], 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open(t, dir)
+	for _, file := range files {
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o640 {
+			t.Error(file, info.Mode(), err)
+		}
+	}
+}
+
 func TestSavesKeepThePermissions(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := open(t, dir)
 	file := filepath.Join(dir, "system.json")
 	update(t, s, object{"homeMaxAmps": 1.0})
-	for _, mode := range []os.FileMode{0o600, 0o640, 0o664} {
+	for mode, want := range map[os.FileMode]os.FileMode{0o600: 0o600, 0o640: 0o640, 0o664: 0o660} {
 		if err := os.Chmod(file, mode); err != nil {
 			t.Fatal(err)
 		}
 		update(t, s, object{"homeMaxAmps": 12.0})
-		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != mode {
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != want {
 			t.Error(info.Mode(), err)
 		}
 	}

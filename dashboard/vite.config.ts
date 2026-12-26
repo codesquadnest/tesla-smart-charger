@@ -18,15 +18,12 @@ export default defineConfig({
       // when Vite runs in its own dev container).
       '/api': {
         target: process.env.VITE_API_PROXY_TARGET ?? 'http://localhost:8000',
-        changeOrigin: true,
       },
       '/auth': {
         target: process.env.VITE_API_PROXY_TARGET ?? 'http://localhost:8000',
-        changeOrigin: true,
       },
       '/overload': {
         target: process.env.VITE_API_PROXY_TARGET ?? 'http://localhost:8000',
-        changeOrigin: true,
       },
     },
   },

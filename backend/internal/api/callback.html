@@ -31,7 +31,7 @@
       var msg = __MESSAGE__;
       try {
         if (window.opener) {
-          window.opener.postMessage(msg, '*');
+          window.opener.postMessage(msg, msg.target || window.location.origin);
           // Also write tokens to the opener's URL hash as a fallback for
           // browsers / reverse-proxy setups that block postMessage delivery.
           try {

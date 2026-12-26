@@ -12,7 +12,7 @@ import { Alert } from '@/components/ui/Alert'
 import { Spinner } from '@/components/ui/Spinner'
 import { authApi } from '@/api/auth'
 import { SignInForm } from '@/components/auth/SignInForm'
-import { useCommandAuth } from '@/hooks/useCommandAuth'
+import { useLocked } from '@/hooks/useLocked'
 import { useStatus } from '@/hooks/useStatus'
 import { signIn, signOut } from '@/lib/authStore'
 import { passwordError, usernameError } from '@/lib/credentials'
@@ -21,6 +21,7 @@ import type { SystemConfig } from '@/lib/types'
 
 export default function SettingsPage() {
   const { data: config, isLoading } = useConfig()
+  const locked = useLocked()
 
   if (isLoading) {
     return (
@@ -38,6 +39,13 @@ export default function SettingsPage() {
         <h1 className="text-2xl font-bold text-slate-900">Settings</h1>
         <p className="text-slate-500 text-sm mt-1">System-wide configuration.</p>
       </div>
+
+      {locked && (
+        <SignInForm
+          title="Sign in to change settings"
+          text="Changing any setting requires your Basic Auth credentials."
+        />
+      )}
 
       <SystemSection config={config} />
       <EnergyMonitorSection config={config} />
@@ -244,8 +252,7 @@ function CircuitSection({ config }: { config: SystemConfig }) {
 function SecuritySection({ config }: { config: SystemConfig }) {
   const qc = useQueryClient()
   const { data: status } = useStatus()
-  const signedIn = useCommandAuth()
-  const locked = Boolean(status?.authEnabled) && !signedIn
+  const locked = useLocked()
   const [mode, setMode] = useState<'view' | 'edit'>('view')
   const [form, setForm] = useState({
     enabled: config.auth.enabled,
@@ -316,10 +323,9 @@ function SecuritySection({ config }: { config: SystemConfig }) {
 
       {mode === 'view' && (
         <p className="text-xs text-slate-400 mt-3">
-          Basic Auth only covers vehicle controls, vehicle changes, the overload
-          token and these credentials. The dashboard and the rest of the API, including the
-          other settings on this page, stay open to anyone who can reach this
-          port. Don't expose this app directly to the internet; put
+          Basic Auth covers vehicle controls and every change to vehicles and settings.
+          Anyone who can reach this port can still see the dashboard, the settings and
+          the history. Don't expose this app directly to the internet; put
           it behind a firewall, VPN, or a reverse proxy with its own auth.
         </p>
       )}
