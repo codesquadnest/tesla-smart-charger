@@ -304,6 +304,14 @@ func TestExpiredTeslaTokenIsNotADashboard401(t *testing.T) {
 	f.proxy.Always(401, "")
 	f.post(path+"/doors/lock", nil).want(502)
 	f.post(path+"/charge-amps", object{"amps": 16}).want(502)
+}
+
+func TestASleepingCarIsNotA408ThatBrowsersRepeat(t *testing.T) {
+	t.Parallel()
+	f, path := withCar(t, nil)
 	f.proxy.Always(408, "")
-	f.post(path+"/doors/lock", nil).want(408)
+	f.fleet.Always(408, "")
+	for _, command := range []string{"/doors/unlock", "/charge/start", "/wake"} {
+		f.post(path+command, nil).want(504)
+	}
 }

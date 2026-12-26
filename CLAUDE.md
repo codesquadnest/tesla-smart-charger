@@ -50,7 +50,7 @@ When the main meter shows more than `homeMaxAmps`, the monitor calls
 
 - **VIN is required** for proxy command URLs — `Car.command` uses the VIN (17 chars), not the numeric `teslaVehicleId`. The proxy validates VIN length and rejects Fleet API IDs with 404.
 - **Tesla 109.0 firmware** blocks the partner-token vehicle data endpoint — `Car.Data` via Fleet API returns 408. A proxy-based data route may be needed as an alternative.
-- **408 is expected** when the car is asleep — logged at `debug` level, no error surfaced to the dashboard.
+- **408 is expected** when the car is asleep — logged at `debug` level, no error surfaced to the dashboard. The API answers commands with 504 instead, because Chrome sends a request again by itself after a 408, which repeated the command.
 - **Offline vehicle cache TTL**: 300s default, drops to 30s during an active overload session.
 - **`telemetry.Cache.Invalidate` bumps a per-vehicle generation counter**, and a refresh discards its result if the generation moved while it was in flight. Without this, a fetch started before a command lands after it and repopulates the cache with pre-command data for a full TTL. Any new code path that starts a refresh must carry the generation through — see `Refresh`/`refresh`.
 - **Overload sessions remember what each driver asked for** (`overload/wishes.go`): the amps and every value the app sent since, by `Vehicle.Target()`, stored in the `session_state` table. A request that the app did not send is the driver's. `Handler.Restore`, called by the monitor when there is room, raises cars that a session left low; it backs off up to an hour because asking keeps a car awake.

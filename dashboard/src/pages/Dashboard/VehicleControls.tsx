@@ -1,60 +1,78 @@
-import { useState } from 'react'
-import { ChevronDown } from 'lucide-react'
-import type { VehicleControl } from '@/api/vehicles'
+import { useState, type ReactNode } from 'react'
+import { Fan, Lightbulb, Lock, PlugZap, ShieldCheck } from 'lucide-react'
+import { vehiclesApi, type VehicleControl } from '@/api/vehicles'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
-import { Input } from '@/components/ui/Input'
-import { useSetChargeAmps, useVehicleControl } from '@/hooks/useVehicles'
 import type { VehicleStatus } from '@/lib/types'
-import { cn } from '@/lib/utils'
+import type { VehicleAction } from './useVehicleAction'
 
 interface Props {
   vehicle: VehicleStatus
-  overloadActive: boolean
-  overloadProtected: boolean
+  busy: boolean
+  pendingKey: string | null
+  onAction: (action: VehicleAction) => void
 }
 
-interface Action {
+interface Control {
   label: string
   control: VehicleControl
-  confirm?: { title: string; text: string; button: string }
+  confirm?: { title: string; text: string }
 }
 
 interface Group {
   label: string
+  icon: ReactNode
   state?: string
-  actions: Action[]
+  controls: Control[]
 }
 
-function controlGroups(v: VehicleStatus): Group[] {
+/** Offers only the change that makes sense, or both when the car does not tell its state. */
+function choose(isOn: boolean | null, turnOn: Control, turnOff: Control): Control[] {
+  if (isOn === null) return [turnOn, turnOff]
+  return [isOn ? turnOff : turnOn]
+}
+
+function stateOf(isOn: boolean | null, on: string, off: string): string | undefined {
+  return isOn === null ? undefined : isOn ? on : off
+}
+
+function portControls(v: VehicleStatus): Control[] {
+  const cableConnected = v.chargingState !== null && v.chargingState !== 'Disconnected'
+  const release = v.chargePortOpen === true && cableConnected
+  const open: Control = {
+    label: release ? 'Release cable' : 'Open',
+    control: { path: 'charge-port/open' },
+    confirm: {
+      title: release ? 'Release the charging cable?' : 'Open the charge port?',
+      text: 'Anyone nearby can then remove a plugged-in cable.',
+    },
+  }
+  if (release) return [open]
+  return choose(v.chargePortOpen, open, { label: 'Close', control: { path: 'charge-port/close' } })
+}
+
+function groupsOf(v: VehicleStatus): Group[] {
   return [
     {
       label: 'Climate',
-      state: v.climateOn == null ? undefined : v.climateOn ? 'On' : 'Off',
-      actions: [
-        { label: 'Start', control: { path: 'climate/start' } },
-        { label: 'Stop', control: { path: 'climate/stop' } },
-      ],
+      icon: <Fan size={18} />,
+      state: stateOf(v.climateOn, 'On', 'Off'),
+      controls: choose(
+        v.climateOn,
+        { label: 'Turn on', control: { path: 'climate/start' } },
+        { label: 'Turn off', control: { path: 'climate/stop' } }
+      ),
     },
     {
       label: 'Charge port',
-      state: v.chargePortOpen == null ? undefined : v.chargePortOpen ? 'Open' : 'Closed',
-      actions: [
-        {
-          label: 'Open',
-          control: { path: 'charge-port/open' },
-          confirm: {
-            title: 'Open the charge port?',
-            text: 'This opens the port door, and may release a plugged-in cable so anyone nearby can remove it.',
-            button: 'Open port',
-          },
-        },
-        { label: 'Close', control: { path: 'charge-port/close' } },
-      ],
+      icon: <PlugZap size={18} />,
+      state: stateOf(v.chargePortOpen, 'Open', 'Closed'),
+      controls: portControls(v),
     },
     {
       label: 'Doors',
-      actions: [
+      icon: <Lock size={18} />,
+      controls: [
         { label: 'Lock', control: { path: 'doors/lock' } },
         {
           label: 'Unlock',
@@ -62,199 +80,98 @@ function controlGroups(v: VehicleStatus): Group[] {
           confirm: {
             title: 'Unlock the car?',
             text: 'Anyone near the car will be able to open it.',
-            button: 'Unlock car',
           },
         },
       ],
     },
     {
       label: 'Sentry Mode',
-      actions: [
-        { label: 'On', control: { path: 'sentry-mode', body: { on: true } } },
+      icon: <ShieldCheck size={18} />,
+      controls: [
+        { label: 'Turn on', control: { path: 'sentry-mode', body: { on: true } } },
         {
-          label: 'Off',
+          label: 'Turn off',
           control: { path: 'sentry-mode', body: { on: false } },
           confirm: {
             title: 'Turn off Sentry Mode?',
             text: 'The car will stop watching its surroundings.',
-            button: 'Turn off',
           },
         },
       ],
     },
     {
       label: 'Lights',
-      actions: [{ label: 'Flash', control: { path: 'flash-lights' } }],
+      icon: <Lightbulb size={18} />,
+      controls: [{ label: 'Flash', control: { path: 'flash-lights' } }],
     },
   ]
 }
 
-export function VehicleControls({ vehicle: v, overloadActive, overloadProtected }: Props) {
-  const [open, setOpen] = useState(false)
-  const [confirming, setConfirming] = useState<Action | null>(null)
-  const control = useVehicleControl(v.id)
+const keyOf = (group: Group, control: Control) => `${group.label}: ${control.label}`
 
-  const send = (action: Action) => {
+export function VehicleControls({ vehicle: v, busy, pendingKey, onAction }: Props) {
+  const [confirming, setConfirming] = useState<{ key: string; control: Control } | null>(null)
+
+  const send = (key: string, { control }: Control) => {
     setConfirming(null)
-    control.mutate(action.control)
-  }
-
-  const request = (action: Action) => {
-    control.reset()
-    if (action.confirm) setConfirming(action)
-    else send(action)
+    onAction({ key, area: 'car', send: () => vehiclesApi.sendControl(v.id, control) })
   }
 
   return (
-    <div className="mt-4 pt-3 border-t border-slate-100">
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex w-full items-center justify-between text-sm font-medium text-slate-700"
-        onClick={() => {
-          setOpen((current) => !current)
-          setConfirming(null)
-        }}
-      >
-        Controls
-        <ChevronDown size={16} className={cn('transition-transform', open && 'rotate-180')} />
-      </button>
-
-      {open && !v.vin && (
-        <Alert type="warning" className="mt-3">
-          This vehicle has no VIN. Edit it on the Vehicles page to add one and use these controls.
-        </Alert>
-      )}
-
-      {open && v.vin && (
-        <div className="mt-3 space-y-3">
-          {!v.pending && v.online === false && (
-            <p className="text-xs text-slate-500">
-              The car looks asleep or offline. Wake it first, or it may refuse commands.
-            </p>
-          )}
-
-          <ChargeAmpsForm
-            vehicle={v}
-            overloadActive={overloadActive}
-            overloadProtected={overloadProtected}
-          />
-
-          {confirming?.confirm ? (
-            <Alert type="warning" title={confirming.confirm.title}>
-              <p>{confirming.confirm.text}</p>
+    <ul className="divide-y divide-slate-100">
+      {groupsOf(v).map((group) => (
+        <li key={group.label} className="py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <span className="flex min-w-32 flex-1 items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                {group.icon}
+              </span>
+              <span className="min-w-0 text-sm">
+                <span className="block font-medium text-slate-900">{group.label}</span>
+                {group.state && <span className="block text-xs text-slate-500">{group.state}</span>}
+              </span>
+            </span>
+            <span className="ml-auto flex shrink-0 gap-2">
+              {group.controls.map((control) => {
+                const key = keyOf(group, control)
+                return (
+                  <Button
+                    key={control.label}
+                    variant="secondary"
+                    size="sm"
+                    className="min-h-9"
+                    aria-label={key}
+                    loading={pendingKey === key}
+                    disabled={busy}
+                    onClick={() =>
+                      control.confirm ? setConfirming({ key, control }) : send(key, control)
+                    }
+                  >
+                    {control.label}
+                  </Button>
+                )
+              })}
+            </span>
+          </div>
+          {confirming?.key.startsWith(`${group.label}: `) && confirming.control.confirm && (
+            <Alert type="warning" title={confirming.control.confirm.title} className="mt-2">
+              <p>{confirming.control.confirm.text}</p>
               <div className="mt-2 flex gap-2">
-                <Button variant="danger" size="sm" onClick={() => send(confirming)}>
-                  {confirming.confirm.button}
-                </Button>
                 <Button
-                  variant="secondary"
+                  variant="danger"
                   size="sm"
-                  autoFocus
-                  onClick={() => setConfirming(null)}
+                  onClick={() => send(confirming.key, confirming.control)}
                 >
+                  {`Yes, ${confirming.control.label.toLowerCase()}`}
+                </Button>
+                <Button variant="secondary" size="sm" autoFocus onClick={() => setConfirming(null)}>
                   Cancel
                 </Button>
               </div>
             </Alert>
-          ) : (
-            controlGroups(v).map((group) => (
-              <div key={group.label} className="flex items-center justify-between gap-2 text-sm">
-                <span className="text-slate-500">
-                  {group.label}
-                  {group.state && <span className="text-slate-400"> · {group.state}</span>}
-                </span>
-                <span className="flex gap-1">
-                  {group.actions.map((action) => (
-                    <Button
-                      key={action.label}
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`${group.label}: ${action.label}`}
-                      disabled={control.isPending}
-                      onClick={() => request(action)}
-                    >
-                      {action.label}
-                    </Button>
-                  ))}
-                </span>
-              </div>
-            ))
           )}
-
-          <div aria-live="polite">
-            {control.isPending && <p className="text-xs text-slate-500">Sending…</p>}
-            {control.error && (
-              <Alert type="error" onDismiss={() => control.reset()}>
-                {(control.error as Error).message}
-              </Alert>
-            )}
-            {control.data && <p className="text-xs text-green-700">{control.data.message}</p>}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ChargeAmpsForm({ vehicle: v, overloadActive, overloadProtected }: Props) {
-  const min = Math.ceil(v.chargerMinAmps)
-  const max = Math.floor(v.chargerMaxAmps)
-  const [draft, setDraft] = useState<number | null>(null)
-  const amps = draft ?? v.chargeCurrentRequest ?? NaN
-  const setChargeAmps = useSetChargeAmps(v.id)
-  const locked = overloadActive || !v.enabled
-  const valid = Number.isInteger(amps) && amps >= min && amps <= max
-
-  return (
-    <div className="space-y-2">
-      <div className="flex items-end gap-2">
-        <Input
-          id={`charging-amps-${v.id}`}
-          label="Charging amps"
-          type="number"
-          min={min}
-          max={max}
-          step={1}
-          value={Number.isNaN(amps) ? '' : amps}
-          disabled={locked}
-          onChange={(e) => setDraft(e.target.valueAsNumber)}
-        />
-        <Button
-          loading={setChargeAmps.isPending}
-          disabled={!valid || locked}
-          onClick={() =>
-            setChargeAmps.mutate(amps, {
-              onSuccess: () => setDraft((current) => (current === amps ? null : current)),
-            })
-          }
-        >
-          Set
-        </Button>
-      </div>
-      <p className="text-xs text-slate-500">
-        {!v.enabled
-          ? 'This vehicle is disabled, so overload protection does not cover it. Enable it to set the amps.'
-          : overloadActive
-            ? 'Locked while overload protection is controlling the charging amps.'
-            : overloadProtected
-              ? `Between ${min} and ${max} A. Overload protection can lower it, down to ${min} A.`
-              : `Between ${min} and ${max} A.`}
-      </p>
-      {v.enabled && !overloadProtected && (
-        <Alert type="warning">
-          The energy monitor is off or cannot be read, so nothing will lower these amps if your
-          home goes over its limit.
-        </Alert>
-      )}
-      {setChargeAmps.error && (
-        <Alert type="error" onDismiss={() => setChargeAmps.reset()}>
-          {(setChargeAmps.error as Error).message}
-        </Alert>
-      )}
-      {setChargeAmps.data && !overloadActive && (
-        <p className="text-xs text-green-700">{setChargeAmps.data.message}</p>
-      )}
-    </div>
+        </li>
+      ))}
+    </ul>
   )
 }

@@ -1,24 +1,22 @@
-import { useState } from 'react'
-import { RefreshCw, Power, Lock, BatteryCharging } from 'lucide-react'
-import { Card } from '@/components/ui/Card'
-import { Button } from '@/components/ui/Button'
+import { useState, type ReactNode } from 'react'
+import { CheckCircle, Lock, Play, Power, RefreshCw, Square } from 'lucide-react'
+import { vehiclesApi } from '@/api/vehicles'
 import { Alert } from '@/components/ui/Alert'
-import { Input } from '@/components/ui/Input'
+import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { Spinner } from '@/components/ui/Spinner'
-import {
-  useRefreshVehicle,
-  useWakeVehicle,
-  useSetChargeLimit,
-  useStartCharge,
-  useStopCharge,
-} from '@/hooks/useVehicles'
-import { cn, formatAge } from '@/lib/utils'
+import { explainCommandError } from '@/lib/commandErrors'
 import type { VehicleStatus } from '@/lib/types'
+import { cn, formatAge } from '@/lib/utils'
 import { ChargingVisual } from './ChargingVisual'
+import { chargingVisualState } from './chargingState'
+import { useVehicleAction, type VehicleAction } from './useVehicleAction'
+import { ValueSlider } from './ValueSlider'
 import { VehicleControls } from './VehicleControls'
 
 const CHARGE_LIMIT_MIN = 50
 const CHARGE_LIMIT_MAX = 100
+const WAKE_SECS = 60
 
 interface Props {
   vehicle: VehicleStatus
@@ -44,246 +42,305 @@ export function VehicleCard({
   overloadActive,
   overloadProtected,
 }: Props) {
-  const [editingLimit, setEditingLimit] = useState(false)
-
+  // A command drops the cached data, so the last known values stay on screen until the new ones come.
   const [known, setKnown] = useState(v)
   if (!v.pending && known !== v) setKnown(v)
+  const [wokenAt, setWokenAt] = useState<number | null>(null)
 
-  const refresh = useRefreshVehicle()
-  const wake = useWakeVehicle()
-  const startCharge = useStartCharge(v.id)
-  const stopCharge = useStopCharge(v.id)
+  const action = useVehicleAction(v.id)
+  const pendingKey = action.isPending ? action.variables.key : null
+  const run = (next: VehicleAction, onSuccess?: () => void) => action.mutate(next, { onSuccess })
 
-  const chargePct =
-    v.chargerActualCurrent != null && v.chargerMaxAmps > 0
-      ? Math.max(0, Math.min(100, Math.round((v.chargerActualCurrent / v.chargerMaxAmps) * 100)))
-      : null
-
-  // The backend measures age server-side (its cache timestamp is process-local
-  // and not comparable to a browser clock); add the time elapsed locally since
-  // this response arrived so the label ticks instead of jumping every poll.
   const ageSecs =
     v.telemetryAgeSecs == null
       ? null
       : v.telemetryAgeSecs + (now - dataUpdatedAt) / 1000
+  const refreshing = v.refreshing || pendingKey === 'refresh'
+  const asleep = known.online === false
+  const waking = asleep && wokenAt !== null && now - wokenAt < WAKE_SECS * 1000
 
-  const busy = v.refreshing || refresh.isPending
-  const actionError = (refresh.error ?? wake.error ?? startCharge.error ?? stopCharge.error) as Error | null
-
-  const clearErrors = () => {
-    for (const action of [refresh, wake, startCharge, stopCharge]) {
-      if (action.isError) action.reset()
-    }
-  }
-
-  const run = (action: () => void) => {
-    clearErrors()
-    action()
-  }
-
-  // Only offer Wake once we've actually confirmed the car is offline. While
-  // `pending` we haven't checked yet, and without a teslaVehicleId the wake
-  // call would 400.
-  const showWake = !v.pending && v.online === false && Boolean(v.teslaVehicleId)
-
-  // Show start/stop charge buttons when vehicle is online and we have command access
-  // Tesla charging_state values: Charging, Supercharging, Starting, Complete, Stopped, Disconnected, NoPower
-  const isCharging = ['Charging', 'Supercharging'].includes(known.chargingState ?? '')
-    || (known.chargerActualCurrent != null && known.chargerActualCurrent > 0)
-  const isStarting = known.chargingState === 'Starting'
-  const showChargeControls = canCommand && known.online === true && !known.pending && !isStarting
+  const notice = (area: VehicleAction['area']) =>
+    action.variables?.area === area && (
+      <ActionNotice
+        vehicle={known}
+        error={action.error}
+        message={action.data?.message}
+        onDismiss={action.reset}
+      />
+    )
 
   return (
     <Card>
-      <div className="flex items-start justify-between mb-4">
-        <div>
+      <div className="flex items-start justify-between gap-2 mb-4">
+        <div className="min-w-0">
           <p className="font-semibold text-slate-900">{v.name || 'Tesla Vehicle'}</p>
-          {v.vin && <p className="text-xs text-slate-400">VIN: {v.vin}</p>}
+          <p className="text-xs text-slate-500">
+            {refreshing ? 'Updating…' : `Updated ${formatAge(ageSecs)}`}
+          </p>
         </div>
-        {v.pending ? <Spinner size={16} /> : <OnlineBadge online={v.online} />}
+        <div className="flex items-center gap-1">
+          {v.pending ? <Spinner size={16} /> : <OnlineBadge online={v.online} />}
+          {canCommand && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-9"
+              disabled={refreshing || action.isPending}
+              title="Update now"
+              aria-label="Update now"
+              onClick={() =>
+                run({ key: 'refresh', area: 'charging', send: () => vehiclesApi.refresh(v.id) })
+              }
+            >
+              <RefreshCw size={16} className={cn(refreshing && 'animate-spin')} />
+            </Button>
+          )}
+        </div>
       </div>
 
       <ChargingVisual vehicle={v} />
 
-      <div className="space-y-3">
-        <div className="flex justify-between text-sm">
-          <span className="text-slate-500">Charging</span>
-          <span className="font-medium text-slate-900">
-            {v.pending ? 'Fetching…' : (v.chargingState ?? '—')}
-          </span>
-        </div>
-        <div className="flex justify-between text-sm">
-          <span className="text-slate-500">Current</span>
-          <span className="font-medium text-slate-900">
-            {v.pending
-              ? 'Fetching…'
-              : v.chargerActualCurrent != null
-                ? `${v.chargerActualCurrent} A`
-                : '—'}
-          </span>
-        </div>
-        {chargePct != null && (
-          <div>
-            <div className="flex justify-between text-xs text-slate-500 mb-1">
-              <span>Charge rate</span>
-              <span>
-                {v.chargerActualCurrent}A / {v.chargerMaxAmps}A
-              </span>
-            </div>
-            <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-brand-500 rounded-full transition-all"
-                style={{ width: `${chargePct}%` }}
-              />
-            </div>
-          </div>
-        )}
-      </div>
+      {known.chargerActualCurrent != null && known.chargerActualCurrent > 0 && (
+        <p className="mb-4 text-sm text-slate-600">
+          Drawing <strong className="text-slate-900">{known.chargerActualCurrent} A</strong> of{' '}
+          {known.chargerMaxAmps} A
+        </p>
+      )}
+
+      {!canCommand && (
+        <p className="flex items-center gap-1 text-xs text-slate-500">
+          <Lock size={12} />
+          Controls locked
+        </p>
+      )}
+
+      {canCommand && asleep && (
+        <Button
+          className="w-full"
+          loading={pendingKey === 'wake' || waking}
+          disabled={action.isPending || !v.teslaVehicleId}
+          onClick={() =>
+            run(
+              {
+                key: 'wake',
+                area: 'charging',
+                send: () => vehiclesApi.wake(v.id),
+                followUps: [8, 20, 40],
+              },
+              () => setWokenAt(Date.now())
+            )
+          }
+        >
+          {waking ? (
+            'Waking up, this can take a minute…'
+          ) : (
+            <>
+              <Power size={16} />
+              Wake the car
+            </>
+          )}
+        </Button>
+      )}
+      {canCommand && !asleep && (
+        <ChargeButton vehicle={known} busy={action.isPending} pendingKey={pendingKey} onAction={run} />
+      )}
+
+      {notice('charging')}
 
       {canCommand && (
-        <VehicleControls
-          vehicle={v}
-          overloadActive={overloadActive}
-          overloadProtected={overloadProtected}
-        />
-      )}
+        <>
+          <Section title="Charging">
+            <div className="space-y-5">
+              <ValueSlider
+                label="Charge limit"
+                unit="%"
+                min={CHARGE_LIMIT_MIN}
+                max={CHARGE_LIMIT_MAX}
+                current={known.chargeLimitSoc}
+                saving={pendingKey === 'limit'}
+                busy={action.isPending}
+                hint={(limit) =>
+                  limit != null && known.batteryLevel != null && limit <= known.batteryLevel
+                    ? `The battery is at ${known.batteryLevel}%, so the car will not charge with this limit.`
+                    : null
+                }
+                onSave={(percent, onSaved) =>
+                  run(
+                    {
+                      key: 'limit',
+                      area: 'charging',
+                      send: () => vehiclesApi.setChargeLimit(v.id, percent),
+                      followUps: [8],
+                    },
+                    onSaved
+                  )
+                }
+              />
+              <ValueSlider
+                label="Charging current"
+                unit=" A"
+                min={Math.ceil(v.chargerMinAmps)}
+                max={Math.floor(v.chargerMaxAmps)}
+                current={known.chargeCurrentRequest}
+                disabled={overloadActive || !v.enabled || !v.vin}
+                saving={pendingKey === 'amps'}
+                busy={action.isPending}
+                hint={() => ampsHint(v, overloadActive, overloadProtected)}
+                onSave={(amps, onSaved) =>
+                  run(
+                    { key: 'amps', area: 'charging', send: () => vehiclesApi.setChargeAmps(v.id, amps) },
+                    onSaved
+                  )
+                }
+              />
+              {v.enabled && !overloadProtected && (
+                <Alert type="warning">
+                  The energy monitor is off or cannot be read, so nothing will lower the current if
+                  your home goes over its limit.
+                </Alert>
+              )}
+            </div>
+          </Section>
 
-      {canCommand && editingLimit && (
-        <ChargeLimitForm
-          vehicleId={v.id}
-          current={v.chargeLimitSoc}
-          onClose={() => setEditingLimit(false)}
-        />
+          <Section title="Car">
+            {v.vin ? (
+              <>
+                {asleep && (
+                  <p className="text-xs text-slate-500">Wake the car first, or it may not answer.</p>
+                )}
+                <VehicleControls
+                  vehicle={known}
+                  busy={action.isPending}
+                  pendingKey={pendingKey}
+                  onAction={run}
+                />
+                {notice('car')}
+              </>
+            ) : (
+              <Alert type="warning">
+                This vehicle has no VIN. Edit it on the Vehicles page to add one and use these
+                controls.
+              </Alert>
+            )}
+          </Section>
+        </>
       )}
-
-      {actionError && (
-        <Alert type="error" className="mt-3" onDismiss={clearErrors}>
-          {actionError.message}
-        </Alert>
-      )}
-
-      <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-slate-100">
-        <span className="text-xs text-slate-400">
-          {busy ? 'Refreshing…' : `Updated ${formatAge(ageSecs)}`}
-        </span>
-        {canCommand ? (
-          <div className="flex items-center gap-1">
-            {showWake && (
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={wake.isPending}
-                onClick={() => run(() => wake.mutate(v.id))}
-              >
-                <Power size={14} />
-                Wake
-              </Button>
-            )}
-            {showChargeControls && !isCharging && (
-              <Button
-                variant="primary"
-                size="sm"
-                loading={startCharge.isPending}
-                onClick={() => run(() => startCharge.mutate())}
-              >
-                <BatteryCharging size={14} />
-                Start
-              </Button>
-            )}
-            {showChargeControls && isCharging && (
-              <Button
-                variant="danger"
-                size="sm"
-                loading={stopCharge.isPending}
-                onClick={() => run(() => stopCharge.mutate())}
-              >
-                <Power size={14} />
-                Stop
-              </Button>
-            )}
-            {/* Not gated on `busy` — it only toggles a local form, and a
-                background refresh every third poll would otherwise keep
-                flickering it out of reach. */}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setEditingLimit((open) => !open)}
-            >
-              Limit
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              title="Refresh vehicle data"
-              onClick={() => run(() => refresh.mutate(v.id))}
-            >
-              <RefreshCw size={14} className={cn(busy && 'animate-spin')} />
-            </Button>
-          </div>
-        ) : (
-          <span className="flex items-center gap-1 text-xs text-slate-400">
-            <Lock size={12} />
-            Controls locked
-          </span>
-        )}
-      </div>
     </Card>
   )
 }
 
-function ChargeLimitForm({
-  vehicleId,
-  current,
-  onClose,
-}: {
-  vehicleId: string
-  current: number | null
-  onClose: () => void
-}) {
-  const [percent, setPercent] = useState(current ?? 80)
-  const setLimit = useSetChargeLimit(vehicleId)
-
-  const save = async () => {
-    await setLimit.mutateAsync(percent)
-    onClose()
+function ampsHint(v: VehicleStatus, overloadActive: boolean, overloadProtected: boolean) {
+  if (!v.enabled) {
+    return 'This vehicle is disabled, so overload protection does not cover it. Enable it to set the current.'
   }
+  if (overloadActive) return 'Locked while overload protection controls it.'
+  if (overloadProtected) {
+    return `Overload protection can lower it, down to ${Math.ceil(v.chargerMinAmps)} A.`
+  }
+  return null
+}
 
+function ChargeButton({
+  vehicle: v,
+  busy,
+  pendingKey,
+  onAction,
+}: {
+  vehicle: VehicleStatus
+  busy: boolean
+  pendingKey: string | null
+  onAction: (action: VehicleAction) => void
+}) {
+  const state = chargingVisualState(v)
+  if (state === 'unplugged') {
+    return <p className="text-sm text-slate-500">Plug in the cable to charge.</p>
+  }
+  if (state === 'charging' || state === 'starting') {
+    return (
+      <Button
+        variant="secondary"
+        className="w-full"
+        loading={pendingKey === 'stop'}
+        disabled={busy}
+        onClick={() =>
+          onAction({
+            key: 'stop',
+            area: 'charging',
+            send: () => vehiclesApi.stopCharge(v.id),
+            followUps: [8],
+          })
+        }
+      >
+        <Square size={14} />
+        Stop charging
+      </Button>
+    )
+  }
   return (
-    <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
-      <Input
-        label="Charge limit (%)"
-        type="number"
-        min={CHARGE_LIMIT_MIN}
-        max={CHARGE_LIMIT_MAX}
-        step={5}
-        value={percent}
-        onChange={(e) => setPercent(e.target.valueAsNumber)}
-        hint={`Between ${CHARGE_LIMIT_MIN} and ${CHARGE_LIMIT_MAX}`}
-      />
-      {setLimit.error && (
-        <Alert type="error" onDismiss={() => setLimit.reset()}>
-          {(setLimit.error as Error).message}
+    <Button
+      className="w-full"
+      loading={pendingKey === 'start'}
+      disabled={busy}
+      onClick={() =>
+        onAction({
+          key: 'start',
+          area: 'charging',
+          send: () => vehiclesApi.startCharge(v.id),
+          followUps: [8, 25],
+        })
+      }
+    >
+      <Play size={14} />
+      Start charging
+    </Button>
+  )
+}
+
+function ActionNotice({
+  vehicle,
+  error,
+  message,
+  onDismiss,
+}: {
+  vehicle: VehicleStatus
+  error: Error | null
+  message?: string
+  onDismiss: () => void
+}) {
+  if (error) {
+    const { title, text, details } = explainCommandError(error, vehicle)
+    return (
+      <div role="alert" className="mt-3">
+        <Alert type="error" title={title} onDismiss={onDismiss}>
+          {text}
+          {details && (
+            <details className="mt-1 text-xs">
+              <summary className="cursor-pointer">Details</summary>
+              <p className="break-words">{details}</p>
+            </details>
+          )}
         </Alert>
-      )}
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          loading={setLimit.isPending}
-          disabled={
-            Number.isNaN(percent) ||
-            percent < CHARGE_LIMIT_MIN ||
-            percent > CHARGE_LIMIT_MAX
-          }
-          onClick={save}
-        >
-          Set
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
       </div>
-    </div>
+    )
+  }
+  return (
+    <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-green-700 empty:hidden">
+      {message && (
+        <>
+          <CheckCircle size={14} />
+          {message}
+        </>
+      )}
+    </p>
+  )
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="mt-5 border-t border-slate-100 pt-4">
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{title}</h3>
+      {children}
+    </section>
   )
 }
 
@@ -292,5 +349,5 @@ function OnlineBadge({ online }: { online: boolean | null }) {
     return <span className="badge-slate">Unknown</span>
   if (online)
     return <span className="badge-green">● Online</span>
-  return <span className="badge-red">● Offline</span>
+  return <span className="badge-slate">● Offline</span>
 }

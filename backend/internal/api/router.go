@@ -98,6 +98,11 @@ func (a *API) fail(w http.ResponseWriter, err error) {
 		answer = &httpError{status: http.StatusBadRequest, detail: problem.Error()}
 	case errors.As(err, &teslaErr):
 		answer = &httpError{status: teslaErr.Status, detail: teslaErr.Detail}
+		if answer.status == http.StatusRequestTimeout {
+			// Browsers send a request again by themselves after a 408, so one click could
+			// unlock a car several times.
+			answer.status = http.StatusGatewayTimeout
+		}
 	default:
 		a.Log.Errorf("Request failed: %v", err)
 		answer = &httpError{status: http.StatusInternalServerError, detail: "Internal Server Error"}
