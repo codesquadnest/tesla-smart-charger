@@ -40,11 +40,7 @@ func replaceFile(ops fileOps, path string, content []byte) (err error) {
 		return err
 	}
 	existing, statErr := os.Stat(target)
-	mode := fs.FileMode(0o666)
-	if statErr == nil {
-		mode = 0o600
-	}
-	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -106,11 +102,14 @@ func cannotBeSwapped(err error) bool {
 // system.json would load as defaults, which turns off Basic Auth and the overload token.
 // A file that is a bind mount of its own cannot be swapped, so that one is written in place.
 func (s *Store) save(path string, data any) error {
+	if s.damaged[path] {
+		return damagedFile(path)
+	}
 	content, err := jsonx.Marshal(data, "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	err = s.files.write(s.files, path, content)
@@ -118,5 +117,5 @@ func (s *Store) save(path string, data any) error {
 		return err
 	}
 	s.log.Warnf("Cannot replace %s (%v) — writing in place.", path, err)
-	return os.WriteFile(path, content, 0o666)
+	return os.WriteFile(path, content, 0o600)
 }

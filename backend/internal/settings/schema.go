@@ -73,6 +73,12 @@ var loadWarnings = map[string]string{
 		"Settings and save.",
 	"solarSource":   "The solar source in system.json is invalid and is ignored.",
 	"batterySource": "The battery source in system.json is invalid and is ignored.",
+	"auth": "The login in system.json is invalid, so commands and changes to the vehicles are refused. " +
+		"Correct the file and restart the app.",
+	"overloadAuth": "The overload token settings in system.json are invalid, so /overload refuses all calls. " +
+		"Correct the file and restart the app.",
+	"corsOrigins": "The corsOrigins in system.json are invalid, so no other website may use the API. " +
+		"Correct the file and restart the app.",
 }
 
 // Problem is a mistake in the settings, worded for the person who made it.

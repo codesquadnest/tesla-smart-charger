@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,19 +39,27 @@ type Store struct {
 	system   System
 	vehicles []Vehicle
 	rejected map[string]any
+	// rejectedVehicles are entries of vehicles.json that could not be read. They are saved
+	// again as they are.
+	rejectedVehicles []any
+	// damaged has the files that could not be read at all. They are never overwritten, because
+	// they may hold the only copy of the login or of the Tesla tokens.
+	damaged map[string]bool
 }
 
 // Open loads the settings in dir, or migrates the flat legacyFile of version 1 when dir has
 // none yet.
 func Open(dir, legacyFile string, log *logging.Logger) (*Store, error) {
+	dir = filepath.Clean(dir)
 	s := &Store{
 		systemFile:   filepath.Join(dir, "system.json"),
 		vehiclesFile: filepath.Join(dir, "vehicles.json"),
 		log:          log,
 		files:        defaultFileOps(),
 		system:       DefaultSystem(),
+		damaged:      map[string]bool{},
 	}
-	if err := os.MkdirAll(dir, 0o777); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	if exists(legacyFile) && !exists(s.systemFile) {
@@ -75,86 +84,85 @@ func readJSON(path string) (any, error) {
 	return jsonx.Decode(data)
 }
 
-func (s *Store) loadSystem() {
-	raw, err := readJSON(s.systemFile)
+// readFile returns nil when there is no such file. Any other failure marks it as damaged.
+func (s *Store) readFile(path string) any {
+	data, err := readJSON(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		s.log.Infof("system.json not found — using defaults.")
-		return
+		s.log.Infof("%s not found — using defaults.", filepath.Base(path))
+		return nil
 	}
+	if err != nil {
+		s.markDamaged(path, err)
+		return nil
+	}
+	return data
+}
+
+func (s *Store) markDamaged(path string, err error) {
+	s.log.Errorf("Failed to load %s: %v. It will not be changed.", filepath.Base(path), err)
+	s.damaged[path] = true
+}
+
+// loadSystem ignores the fields that are invalid, one by one, so that a mistake in one never
+// resets the limits or turns off the login.
+func (s *Store) loadSystem() {
+	raw := s.readFile(s.systemFile)
 	data, ok := raw.(map[string]any)
-	if err == nil && !ok {
-		err = errors.New("not a JSON object")
+	if raw != nil && !ok {
+		s.markDamaged(s.systemFile, errors.New("not a JSON object"))
 	}
-	if err != nil {
-		s.log.Errorf("Failed to load system.json: %v", err)
-		return
-	}
-	s.system.OverloadAuth = s.loadOverloadAuth(data)
-	delete(data, "overloadAuth")
-	s.rejected = s.setAsideInvalid(data)
-	system, err := parseSystem(s.system, data)
-	if err != nil {
-		s.log.Errorf("Failed to load system.json: %v", err)
-		return
-	}
-	s.system = system
-}
-
-func parseSystem(base System, data map[string]any) (System, error) {
-	values, errs := systemModel.Validate(data)
-	if errs != nil {
-		return base, errs
-	}
-	if raw, present := data["corsOrigins"]; present {
-		origins, err := parseStrings(raw)
-		if err != nil {
-			return base, err
-		}
-		values["corsOrigins"] = origins
-	}
-	return base.With(values)
-}
-
-// loadOverloadAuth makes invalid token settings refuse every call instead of allowing it.
-func (s *Store) loadOverloadAuth(data map[string]any) OverloadAuth {
-	var auth OverloadAuth
-	raw, present := data["overloadAuth"]
-	if !present {
-		return auth
-	}
-	values, errs := overloadAuthModel.Validate(raw)
-	if errs != nil || validate.Merge(&auth, values) != nil {
-		s.log.Errorf("Invalid overloadAuth in system.json — /overload refuses all calls.")
-		return OverloadAuth{Enabled: true}
-	}
-	return auth
-}
-
-// setAsideInvalid removes malformed metering fields. Without this, a typo in a display-only
-// source would drop the overload limits back to their defaults.
-func (s *Store) setAsideInvalid(data map[string]any) map[string]any {
-	rejected := map[string]any{}
-	reject := func(field string, err error) {
-		s.log.Errorf("Ignoring invalid %s in system.json: %v", field, err)
-		rejected[field] = data[field]
-		delete(data, field)
-	}
-	for _, field := range SourceFields {
-		if raw, present := data[field.Name]; present {
-			if _, errs := SourceModel.Validate(raw); errs != nil {
-				reject(field.Name, errs)
+	s.rejected = map[string]any{}
+	for _, field := range systemModel {
+		s.loadField(data, field.Name, func(raw any) (any, error) {
+			values, errs := validate.Model{field}.Validate(map[string]any{field.Name: raw})
+			if errs != nil {
+				return nil, errs
 			}
+			if field.Name == "energyMonitorChannels" {
+				if err := ValidateChannels(toInts(values[field.Name].([]int64)), "Main meter"); err != nil {
+					return nil, err
+				}
+			}
+			return values[field.Name], nil
+		})
+	}
+	s.loadField(data, "corsOrigins", func(raw any) (any, error) { return parseStrings(raw) })
+	// These fail closed: nobody gets in until the file is corrected.
+	if s.AuthUnreadable() {
+		s.system.Auth = Auth{Enabled: true}
+	}
+	if _, invalid := s.rejected["overloadAuth"]; invalid || s.damaged[s.systemFile] {
+		s.system.OverloadAuth = OverloadAuth{Enabled: true}
+	}
+	if _, invalid := s.rejected["corsOrigins"]; invalid {
+		s.system.CORSOrigins = []string{}
+	}
+}
+
+func (s *Store) loadField(data map[string]any, name string, parse func(any) (any, error)) {
+	raw, present := data[name]
+	if !present {
+		return
+	}
+	value, err := parse(raw)
+	if err == nil {
+		var next System
+		if next, err = s.system.With(map[string]any{name: value}); err == nil {
+			s.system = next
+			return
 		}
 	}
-	if raw, present := data["energyMonitorChannels"]; present {
-		numbers, errs := validate.Integers(raw)
-		if errs != nil {
-			reject("energyMonitorChannels", errs)
-		} else if err := ValidateChannels(toInts(numbers), "Main meter"); err != nil {
-			reject("energyMonitorChannels", err)
-		}
-	}
-	return rejected
+	s.log.Errorf("Ignoring invalid %s in system.json: %v", name, err)
+	s.rejected[name] = raw
+}
+
+// AuthUnreadable reports that there may be a login that could not be read. Then nobody may
+// set up a new one.
+func (s *Store) AuthUnreadable() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, rejected := s.rejected["auth"]
+	return rejected || s.damaged[s.systemFile]
 }
 
 func toInts(numbers []int64) []int {
@@ -166,33 +174,31 @@ func toInts(numbers []int64) []int {
 }
 
 func (s *Store) loadVehicles() {
-	raw, err := readJSON(s.vehiclesFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		s.log.Infof("vehicles.json not found — starting with empty vehicle list.")
-		return
-	}
+	raw := s.readFile(s.vehiclesFile)
 	list, ok := raw.([]any)
-	if err == nil && !ok {
-		err = errors.New("not a JSON list")
+	if raw != nil && !ok {
+		s.markDamaged(s.vehiclesFile, errors.New("not a JSON list"))
 	}
-	if err != nil {
-		s.log.Errorf("Failed to load vehicles.json: %v", err)
-		return
-	}
-	vehicles := make([]Vehicle, len(list))
 	for i, item := range list {
-		vehicles[i] = NewVehicle()
-		values, errs := VehicleModel.Validate(item, i)
-		if errs != nil {
-			s.log.Errorf("Failed to load vehicles.json: %v", errs)
-			return
+		vehicle := NewVehicle()
+		var err error
+		if values, errs := VehicleModel.Validate(item, i); errs != nil {
+			err = errs
+		} else {
+			err = validate.Merge(&vehicle, values)
 		}
-		if err := validate.Merge(&vehicles[i], values); err != nil {
-			s.log.Errorf("Failed to load vehicles.json: %v", err)
-			return
+		if err != nil {
+			s.log.Errorf("Ignoring an invalid vehicle in vehicles.json: %v", err)
+			s.rejectedVehicles = append(s.rejectedVehicles, item)
+			continue
 		}
+		s.vehicles = append(s.vehicles, vehicle)
 	}
-	s.vehicles = vehicles
+}
+
+// isPlaceholder recognises the example config.json that is part of the repository.
+func isPlaceholder(old map[string]any) bool {
+	return old["teslaAccessToken"] == "12345" && old["teslaRefreshToken"] == "12345"
 }
 
 func (s *Store) migrate(legacyFile string) error {
@@ -203,6 +209,11 @@ func (s *Store) migrate(legacyFile string) error {
 	}
 	if err != nil {
 		s.log.Errorf("Migration failed — could not read config.json: %v", err)
+		return nil
+	}
+	if isPlaceholder(old) {
+		s.log.Infof("config.json only has example values — using defaults.")
+		s.loadVehicles()
 		return nil
 	}
 	number := func(key string, target *float64) {
@@ -240,9 +251,9 @@ func (s *Store) migrate(legacyFile string) error {
 	text("teslaClientId", &vehicle.TeslaClientID)
 	number("chargerMaxAmps", &vehicle.ChargerMaxAmps)
 	number("chargerMinAmps", &vehicle.ChargerMinAmps)
-	s.vehicles = []Vehicle{vehicle}
-
-	if err := s.save(s.vehiclesFile, s.vehicles); err != nil {
+	if exists(s.vehiclesFile) {
+		s.loadVehicles()
+	} else if err := s.commitVehicles([]Vehicle{vehicle}); err != nil {
 		return err
 	}
 	if err := s.writeSystem(s.system, nil); err != nil {
@@ -275,39 +286,60 @@ func (s *Store) Vehicle(id string) (Vehicle, bool) {
 	return Vehicle{}, false
 }
 
-// Warnings returns a message for each system.json field that had to be ignored.
+// Warnings returns a message for everything in the files that had to be ignored.
 func (s *Store) Warnings() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	warnings := []string{}
-	for _, field := range []string{"solarSource", "batterySource", "energyMonitorChannels"} {
-		if _, rejected := s.rejected[field]; rejected {
-			warnings = append(warnings, loadWarnings[field])
+	for _, path := range []string{s.systemFile, s.vehiclesFile} {
+		if s.damaged[path] {
+			warnings = append(warnings, damagedFile(path).Error())
 		}
+	}
+	names := []string{"solarSource", "batterySource", "energyMonitorChannels"}
+	for _, name := range slices.Sorted(maps.Keys(s.rejected)) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if _, rejected := s.rejected[name]; !rejected {
+			continue
+		}
+		warning, known := loadWarnings[name]
+		if !known {
+			warning = fmt.Sprintf("The value of %s in system.json is invalid, so the default is used. "+
+				"Set it again and save.", name)
+		}
+		warnings = append(warnings, warning)
+	}
+	if count := len(s.rejectedVehicles); count > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d vehicle(s) in vehicles.json are invalid and are ignored. "+
+			"Correct the file and restart the app.", count))
 	}
 	return warnings
 }
 
-// storedSystem puts back the rejected values, so that an unrelated save does not turn a
-// fallback into the configured value.
-type storedSystem struct {
-	System
-	EnergyMonitorChannels any `json:"energyMonitorChannels"`
-	SolarSource           any `json:"solarSource"`
-	BatterySource         any `json:"batterySource"`
+func damagedFile(path string) error {
+	return Problemf("%s cannot be read, so its settings are not in use and nothing can be saved to it. "+
+		"Correct or remove the file and restart the app.", filepath.Base(path))
 }
 
+// writeSystem puts back the rejected values, so that an unrelated save does not turn a
+// fallback into the configured value.
 func (s *Store) writeSystem(system System, rejected map[string]any) error {
-	stored := storedSystem{system, system.EnergyMonitorChannels, system.SolarSource, system.BatterySource}
-	for field, target := range map[string]*any{
-		"energyMonitorChannels": &stored.EnergyMonitorChannels,
-		"solarSource":           &stored.SolarSource,
-		"batterySource":         &stored.BatterySource,
-	} {
-		if original, kept := rejected[field]; kept {
-			*target = original
-		}
+	if len(rejected) == 0 {
+		return s.save(s.systemFile, system)
 	}
+	content, err := jsonx.Marshal(system, "")
+	if err != nil {
+		return err
+	}
+	stored := map[string]any{}
+	if err := json.Unmarshal(content, &stored); err != nil {
+		return err
+	}
+	maps.Copy(stored, rejected)
 	return s.save(s.systemFile, stored)
 }
 
@@ -339,7 +371,11 @@ func (s *Store) setVehicles(vehicles []Vehicle) {
 }
 
 func (s *Store) commitVehicles(vehicles []Vehicle) error {
-	if err := s.save(s.vehiclesFile, vehicles); err != nil {
+	stored := make([]any, 0, len(vehicles)+len(s.rejectedVehicles))
+	for _, vehicle := range vehicles {
+		stored = append(stored, vehicle)
+	}
+	if err := s.save(s.vehiclesFile, append(stored, s.rejectedVehicles...)); err != nil {
 		return err
 	}
 	s.setVehicles(vehicles)

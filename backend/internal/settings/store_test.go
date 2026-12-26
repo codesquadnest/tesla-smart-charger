@@ -100,7 +100,7 @@ func TestExistingFilesAreRead(t *testing.T) {
 
 func TestBrokenFilesLoadAsDefaults(t *testing.T) {
 	t.Parallel()
-	for _, content := range []string{"{", `[]`, `"x"`, `{"homeMaxAmps": "a lot"}`, `{"corsOrigins": "x"}`, `{"corsOrigins": [1]}`} {
+	for _, content := range []string{`{}`, `{"homeMaxAmps": "a lot"}`, `{"corsOrigins": ["*"], "voltage": []}`} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "system.json"), content)
 		if cfg := open(t, dir).System(); !reflect.DeepEqual(cfg, DefaultSystem()) {
@@ -464,5 +464,108 @@ func TestTargetFollowsTheCar(t *testing.T) {
 	a := Vehicle{ID: "1", VIN: " " + strings.ToLower(car1), TeslaVehicleID: "9"}
 	if a.Target() != "1|"+car1 || (Vehicle{ID: "1", TeslaVehicleID: "9"}).Target() != "1|9" {
 		t.Error(a.Target())
+	}
+}
+
+// Resetting them would turn the login off, and the next save would destroy the only copy.
+func TestDamagedFilesAreNeitherUsedNorOverwritten(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{`{"homeMaxAmps": 20, "auth"`, "[]", `{"voltage": NaN}`} {
+		dir := t.TempDir()
+		system, vehicles := filepath.Join(dir, "system.json"), filepath.Join(dir, "vehicles.json")
+		write(t, system, content)
+		write(t, vehicles, "{")
+		s := open(t, dir)
+		if !s.AuthUnreadable() || !s.System().OverloadAuth.Enabled || len(s.Warnings()) != 2 {
+			t.Error(s.System(), s.Warnings())
+		}
+		if _, err := s.UpdateSystem(object{"voltage": 220.0}); err == nil {
+			t.Error("the settings were overwritten")
+		}
+		if err := s.AddVehicle(NewVehicle()); err == nil || len(s.Vehicles()) != 0 {
+			t.Error("the vehicles were overwritten")
+		}
+		if kept, _ := os.ReadFile(system); string(kept) != content {
+			t.Errorf("%s", kept)
+		}
+	}
+}
+
+func TestOneInvalidFieldDoesNotAffectTheOthers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "system.json")
+	write(t, path, `{"region": "EU", "homeMaxAmps": 20, "corsOrigins": 5,
+		"auth": {"enabled": true, "username": "me", "passwordHash": "h"}}`)
+	s := open(t, dir)
+	cfg := s.System()
+	if cfg.Region != "eu" || cfg.HomeMaxAmps != 20 || cfg.Auth.Username != "me" || s.AuthUnreadable() || len(cfg.CORSOrigins) != 0 {
+		t.Error(cfg)
+	}
+	if warnings := s.Warnings(); len(warnings) != 2 || !strings.Contains(warnings[1], "region") {
+		t.Error(warnings)
+	}
+	update(t, s, object{"voltage": 220.0})
+	if saved := read(t, path); saved["region"] != "EU" || saved["voltage"] != 220.0 {
+		t.Error(saved)
+	}
+	update(t, s, object{"region": "na"})
+	if saved := read(t, path); saved["region"] != "na" || len(s.Warnings()) != 1 {
+		t.Error(saved)
+	}
+}
+
+func TestAnInvalidLoginIsNotTakenForNone(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "system.json"), `{"auth": {"enabled": "perhaps"}}`)
+	if s := open(t, dir); !s.AuthUnreadable() || !s.System().Auth.Enabled || len(s.Warnings()) != 1 {
+		t.Error(s.System().Auth, s.Warnings())
+	}
+}
+
+func TestAnInvalidVehicleIsKeptInTheFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vehicles.json")
+	write(t, path, `[{"id": "good"}, {"id": "bad", "vin": null, "teslaRefreshToken": "precious"}]`)
+	s := open(t, dir)
+	if vehicles := s.Vehicles(); len(vehicles) != 1 || vehicles[0].ID != "good" || len(s.Warnings()) != 1 {
+		t.Fatal(vehicles, s.Warnings())
+	}
+	add(t, s, func(v *Vehicle) { v.ID = "new" })
+	content, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(content), "precious") || len(open(t, dir).Vehicles()) != 2 {
+		t.Error(string(content), err)
+	}
+}
+
+func TestMigrationKeepsExistingVehicles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	old := filepath.Join(dir, "config.json")
+	write(t, old, legacy)
+	write(t, filepath.Join(dir, "vehicles.json"), `[{"id": "one"}, {"id": "two"}]`)
+	s, err := Open(dir, old, quiet())
+	if err != nil || len(s.Vehicles()) != 2 || s.System().HomeMaxAmps != 25 {
+		t.Error(s.Vehicles(), err)
+	}
+}
+
+func TestTheExampleFileIsNotMigrated(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s, err := Open(filepath.Join(dir, "config"), filepath.Join("..", "..", "..", "config.json"), quiet())
+	if err != nil || s.System().Configured || len(s.Vehicles()) != 0 {
+		t.Error(s.System(), s.Vehicles(), err)
+	}
+}
+
+func TestNewFilesArePrivate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	add(t, open(t, dir), func(*Vehicle) {})
+	if info, err := os.Stat(filepath.Join(dir, "vehicles.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Error(info, err)
 	}
 }
