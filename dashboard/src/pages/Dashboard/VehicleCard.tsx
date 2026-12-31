@@ -316,7 +316,7 @@ function ActionNotice({
           {details && (
             <details className="mt-1 text-xs">
               <summary className="cursor-pointer">Details</summary>
-              <p className="break-words">{details}</p>
+              <p className="wrap-break-word">{details}</p>
             </details>
           )}
         </Alert>

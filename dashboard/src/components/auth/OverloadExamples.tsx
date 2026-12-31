@@ -20,6 +20,6 @@ export function OverloadExamples({ token = 'YOUR_TOKEN' }: Props) {
 
 function Code({ children }: { children: string }) {
   return (
-    <code className="block p-2 rounded bg-slate-100 text-slate-700 break-all">{children}</code>
+    <code className="block p-2 rounded-sm bg-slate-100 text-slate-700 break-all">{children}</code>
   )
 }
