@@ -38,7 +38,7 @@ export function Step3TeslaApp({ state, update, next, back }: Props) {
           developer.tesla.com <ExternalLink size={12} />
         </a>{' '}
         to register your application and obtain a Client ID. Set the redirect URI to:
-        <code className="block mt-1 bg-white border border-blue-200 rounded px-2 py-1 text-xs font-mono break-all">
+        <code className="block mt-1 bg-white border border-blue-200 rounded-sm px-2 py-1 text-xs font-mono break-all">
           {state.redirectUri}
         </code>
       </Alert>

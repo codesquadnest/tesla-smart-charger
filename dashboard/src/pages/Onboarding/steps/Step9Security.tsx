@@ -52,7 +52,7 @@ export function Step9Security({ state, update, next, back }: Props) {
         <label className="flex items-center gap-3 cursor-pointer">
           <input
             type="checkbox"
-            className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+            className="w-4 h-4 rounded-sm border-slate-300 text-brand-600 focus:ring-brand-500"
             checked={state.authEnabled}
             onChange={(e) => update({ authEnabled: e.target.checked })}
           />
@@ -92,7 +92,7 @@ export function Step9Security({ state, update, next, back }: Props) {
         <label className="flex items-center gap-3 cursor-pointer">
           <input
             type="checkbox"
-            className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+            className="w-4 h-4 rounded-sm border-slate-300 text-brand-600 focus:ring-brand-500"
             checked={tokenEnabled || state.overloadToken}
             disabled={tokenEnabled}
             onChange={(e) => update({ overloadToken: e.target.checked })}

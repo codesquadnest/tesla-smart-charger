@@ -12,7 +12,7 @@ interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 export function Input({ label, error, hint, info, className, id, ...props }: InputProps) {
   const inputId = id ?? label?.toLowerCase().replace(/\s+/g, '-')
   return (
-    <div className="space-y-1">
+    <div className="flex flex-col gap-1">
       {label && (
         <label htmlFor={inputId} className="label">
           {info ? <InfoTooltip text={info}>{label}</InfoTooltip> : label}
@@ -43,7 +43,7 @@ interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
 export function Select({ label, error, info, options, className, id, ...props }: SelectProps) {
   const inputId = id ?? label?.toLowerCase().replace(/\s+/g, '-')
   return (
-    <div className="space-y-1">
+    <div className="flex flex-col gap-1">
       {label && (
         <label htmlFor={inputId} className="label">
           {info ? <InfoTooltip text={info}>{label}</InfoTooltip> : label}

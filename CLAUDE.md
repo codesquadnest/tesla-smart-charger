@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Layer | Tech |
 |---|---|
 | Backend | Go 1.26 (`backend/`), standard library `net/http` |
-| Frontend | React 19, Vite, Tailwind CSS v3, React Router v7, TanStack Query v5 |
+| Frontend | React 19, Vite, Tailwind CSS v4, React Router v7, TanStack Query v5 |
 | Database | SQLite (`modernc.org/sqlite`, pure Go) |
 | Tesla API | Fleet API (Bearer token) + `tesla-http-proxy` sidecar (HTTPS + mTLS + VIN) |
 | Energy Monitor | Shelly EM (`http://{host}/status/`) |

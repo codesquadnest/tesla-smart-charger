@@ -229,7 +229,7 @@ function EditVehicleForm({
           type="checkbox"
           checked={form.enabled}
           onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-          className="rounded border-slate-300"
+          className="rounded-sm border-slate-300"
         />
         <span>Enabled</span>
       </label>

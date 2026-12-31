@@ -42,7 +42,7 @@ export function ChannelPicker({ label, hint, value, onChange }: ChannelPickerPro
               type="checkbox"
               checked={value.includes(channel)}
               onChange={() => toggle(channel)}
-              className="rounded border-slate-300"
+              className="rounded-sm border-slate-300"
             />
             Channel {channel + 1}
           </label>
@@ -170,7 +170,7 @@ function SourceFields({ id, title, signHint, source, defaultIp, onChange }: Sour
           onChange={(e) =>
             set({ enabled: e.target.checked, ip: source.ip || (e.target.checked ? defaultIp : '') })
           }
-          className="rounded border-slate-300"
+          className="rounded-sm border-slate-300"
         />
         <span className="font-medium">{title}</span>
       </label>
@@ -202,7 +202,7 @@ function SourceFields({ id, title, signHint, source, defaultIp, onChange }: Sour
               type="checkbox"
               checked={source.invert}
               onChange={(e) => set({ invert: e.target.checked })}
-              className="rounded border-slate-300 mt-0.5"
+              className="rounded-sm border-slate-300 mt-0.5"
             />
             <span>
               Invert sign
